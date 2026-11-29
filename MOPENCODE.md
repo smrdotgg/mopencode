@@ -140,6 +140,20 @@ Adapted or not applicable (with reasons):
 - **Message-content search** — the server's session search matches titles only; content search
   would need a new server endpoint.
 
+## Fork base and first upstream sync
+
+This fork was created from OpenCode 1.18.11 and therefore predates the current upstream layout
+(upstream `dev` is now 2.4.3, with the CLI under `packages/cli` and a client-backed TUI). The
+upstream-sync workflow performs the merge correctly and, on its first run, found real conflicts in
+the files this fork changes. It reports them in an `Upstream sync blocked` issue rather than
+force-pushing or inventing resolutions.
+
+That migration is the remaining upstream work: the sidebar model and tests port over unchanged, but
+`dialog-session-list.tsx`, `context/local.tsx`, `ui/dialog-select.tsx`, keybinds and the
+install/upgrade code have to be adapted to 2.4.3's `@opencode/client` data layer and
+`packages/cli` command layout. Until then, releases are built from the 1.18.11 line and the daily
+sync keeps a single, de-duplicated report instead of failing silently.
+
 ## Working on the fork
 
 ```bash
