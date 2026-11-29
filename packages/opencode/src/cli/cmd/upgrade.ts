@@ -15,9 +15,9 @@ export const UpgradeCommand = {
       })
       .option("method", {
         alias: "m",
-        describe: "installation method to use",
+        describe: "installation method to use (mopencode installs from GitHub Releases)",
         type: "string",
-        choices: ["curl", "npm", "pnpm", "bun", "brew", "choco", "scoop"],
+        choices: ["curl"],
       })
   },
   handler: async (args: { target?: string; method?: string }) => {
