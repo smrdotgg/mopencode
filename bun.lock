@@ -108,8 +108,7 @@
       "name": "@opencode/cli",
       "version": "2.4.3",
       "bin": {
-        "opencode": "./bin/opencode.cjs",
-        "opencode2": "./bin/opencode2.cjs",
+        "mopencode": "./bin/mopencode.cjs",
       },
       "dependencies": {
         "@agentclientprotocol/sdk": "1.6.0",

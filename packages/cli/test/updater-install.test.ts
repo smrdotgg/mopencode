@@ -60,7 +60,7 @@ function fixture(
               const url = input instanceof Request ? input.url : input.toString()
               requests.push(url)
               if (new URL(url).hostname === "formulae.brew.sh") return Response.json({ versions: { stable: "2.0.21" } })
-              return Response.json({ version: "2.3.4", metadata: { package: releasePackage } })
+              return Response.json({ version: "2.3.4", tag_name: "v2.3.4", metadata: { package: releasePackage } })
             },
             { preconnect: fetch.preconnect },
           ),
@@ -382,7 +382,7 @@ it.live("bun ignores install cache cleanup failures", () =>
       const installer = test.commands[0]?.[3]
       expect(installer).toStartWith(path.join(test.global.cache, "update-"))
       expect(test.commands).toEqual([
-        ["curl", "-fsSL", "-o", installer, "https://opencode.ai/v2/install"],
+        ["curl", "-fsSL", "-o", installer, Updater.INSTALL_SCRIPT],
         ...(failure === "download" ? [] : [[test.bash, installer, "--version", "2.3.4-beta.1", "--no-modify-path"]]),
       ])
       expect(yield* test.fs.readDirectory(test.global.cache)).toEqual([])
@@ -391,6 +391,28 @@ it.live("bun ignores install cache cleanup failures", () =>
     }),
   )
 })
+
+it.live("mopencode resolves curl updates from the fork's GitHub Releases", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture(
+      () => ({}),
+      "@opencode/cli",
+      false,
+      "@opencode/cli",
+      undefined,
+      (_root, home) => Effect.succeed(path.join(home, ".mopencode", "bin", "mopencode")),
+    )
+    expect(yield* test.updater.method()).toBe("curl")
+    expect(yield* test.updater.latest()).toBe("2.3.4")
+    expect(test.requests).toEqual(["https://api.github.com/repos/smrdotgg/mopencode/releases/latest"])
+    yield* test.updater.upgrade("curl", "2.3.4")
+    const installer = test.commands[0]?.[3]
+    expect(test.commands).toEqual([
+      ["curl", "-fsSL", "-o", installer, Updater.INSTALL_SCRIPT],
+      [test.bash, installer, "--version", "2.3.4", "--no-modify-path"],
+    ])
+  }),
+)
 
 it.live("invalid version targets never execute a command or create a cache", () =>
   Effect.gen(function* () {
@@ -643,7 +665,7 @@ windows("windows links the curl binary before the installer replaces it", () =>
       false,
       "@opencode/cli",
       undefined,
-      (_root, home) => Effect.succeed(path.join(home, ".opencode", "bin", "opencode.exe")),
+      (_root, home) => Effect.succeed(path.join(home, ".mopencode", "bin", "mopencode.exe")),
     )
     layout.executable = test.executable
     layout.cache = test.global.cache
@@ -670,7 +692,7 @@ unix("curl method detection resolves symlinked home directories", () =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem
           const realHome = path.join(root, "real-home")
-          const bin = path.join(realHome, ".opencode", "bin", "opencode")
+          const bin = path.join(realHome, ".mopencode", "bin", "mopencode")
           yield* fs.makeDirectory(path.dirname(bin), { recursive: true })
           yield* fs.symlink(realHome, home)
           return bin

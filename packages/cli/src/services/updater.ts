@@ -11,6 +11,11 @@ import { RetainedImage } from "./retained-image"
 import { action, parseReleaseVersion, type Policy } from "./updater-action"
 import { errorMessage } from "../util/error"
 
+/** MOpenCode ships itself from its own GitHub releases, never OpenCode's infrastructure. */
+export const REPO = "smrdotgg/mopencode"
+export const BINARY = "mopencode"
+export const INSTALL_SCRIPT = `https://raw.githubusercontent.com/${REPO}/dev/install`
+
 export const methods = ["curl", "npm", "pnpm", "bun", "yarn", "vp", "brew", "winget"] as const
 
 export type Method = (typeof methods)[number]
@@ -49,7 +54,7 @@ const decodeManifestVersion = Schema.decodeUnknownOption(
 )
 
 const installNames: Record<Method, string> = {
-  curl: "The OpenCode installer",
+  curl: "The MOpenCode installer",
   npm: "npm",
   pnpm: "pnpm",
   bun: "Bun",
@@ -147,7 +152,6 @@ const make = Effect.gen(function* () {
   const appProcess = yield* AppProcess.Service
   const flock = yield* EffectFlock.Service
   const installedVersion = yield* Ref.make(OPENCODE_VERSION)
-  const channel = OPENCODE_CHANNEL.replace(/[^a-zA-Z0-9._-]/g, "-")
   const executable = yield* fs.realPath(process.execPath).pipe(Effect.orElseSucceed(() => process.execPath))
   const installedPackage = yield* Effect.gen(function* () {
     const directory = path.dirname(path.dirname(executable))
@@ -229,9 +233,9 @@ const make = Effect.gen(function* () {
 
   const curlPath = path.resolve(
     global.home,
-    ".opencode",
+    ".mopencode",
     "bin",
-    process.platform === "win32" ? "opencode.exe" : "opencode",
+    process.platform === "win32" ? `${BINARY}.exe` : BINARY,
   )
   const curlBinary = yield* fs.realPath(curlPath).pipe(Effect.orElseSucceed(() => curlPath))
 
@@ -252,12 +256,24 @@ const make = Effect.gen(function* () {
   })
 
   const method = Effect.fnUntraced(function* () {
+    // A mopencode binary is always upgraded by this fork's release installer, even
+    // when an unrelated package manager also has a copy of OpenCode installed.
     if (executable === curlBinary) return "curl"
+    if (
+      path
+        .basename(executable)
+        .replace(/\.exe$/i, "")
+        .toLowerCase() === BINARY
+    )
+      return "curl"
     if (installedFormula) return "brew"
     if (installedWinget) return "winget"
     if (!installedPackage || installedOwner) return
 
-    const parts = executable.toLowerCase().split(path.sep).map((part) => part.replace(/^\./, ""))
+    const parts = executable
+      .toLowerCase()
+      .split(path.sep)
+      .map((part) => part.replace(/^\./, ""))
     const checks: Array<{ method: Method; command: string[] }> = [
       { method: "npm", command: [npm, "list", "-g", "--depth=0", ...npmPrefixArgs, installedPackage] },
       { method: "pnpm", command: ["pnpm", "list", "-g", "--depth=0", installedPackage] },
@@ -312,7 +328,59 @@ const make = Effect.gen(function* () {
     }
   }
 
-  const release = Effect.fnUntraced(function* (method?: Method) {
+  // MOpenCode's own builds are installed by its curl installer, so the default update
+  // source is this fork's GitHub Releases. Explicit package-manager methods keep their
+  // upstream resolver; a mopencode binary always detects as curl and never reaches it.
+  const githubRelease = Effect.fnUntraced(function* () {
+    const response = yield* Effect.tryPromise({
+      try: (signal) =>
+        fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+          headers: { Accept: "application/vnd.github+json" },
+          signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+        }),
+      catch: (cause) =>
+        new UpgradeError(
+          {
+            title: "Could not check for MOpenCode updates",
+            detail: errorDetail(cause),
+            retry: "Check your network, then run mopencode upgrade again.",
+          },
+          { cause },
+        ),
+    })
+    if (!response.ok)
+      return yield* Effect.fail(
+        new UpgradeError({
+          title: "Could not check for MOpenCode updates",
+          detail: `GitHub Releases returned HTTP ${response.status}.`,
+          retry: "Try again in a few minutes.",
+        }),
+      )
+    const data: { tag_name?: string } = yield* Effect.tryPromise({
+      try: () => response.json(),
+      catch: (cause) =>
+        new UpgradeError(
+          {
+            title: "Could not read the MOpenCode update information",
+            detail: errorDetail(cause),
+            retry: "Try again in a few minutes.",
+          },
+          { cause },
+        ),
+    })
+    const version = data.tag_name?.replace(/^v/, "")
+    if (!version || !parseReleaseVersion(version))
+      return yield* Effect.fail(
+        new UpgradeError({
+          title: "Could not read the MOpenCode update information",
+          detail: "GitHub Releases returned no release tag.",
+          retry: "Try again in a few minutes.",
+        }),
+      )
+    return { package: BINARY, version }
+  })
+
+  const upstreamRelease = Effect.fnUntraced(function* (method?: Method) {
     const distribution = method === "brew" ? "homebrew" : "npm"
     // Homebrew Core builds its formula on its own schedule, so the tap release does not describe it.
     const core = method === "brew" && installedFormula === "opencode"
@@ -321,7 +389,7 @@ const make = Effect.gen(function* () {
         fetch(
           core
             ? "https://formulae.brew.sh/api/formula/opencode.json"
-            : `https://opencode.ai/update/api/${encodeURIComponent(channel)}/${encodeURIComponent(OPENCODE_ARTIFACT)}/${distribution}?current=${encodeURIComponent(OPENCODE_VERSION)}`,
+            : `https://opencode.ai/update/api/${encodeURIComponent(OPENCODE_CHANNEL)}/${encodeURIComponent(OPENCODE_ARTIFACT)}/${distribution}?current=${encodeURIComponent(OPENCODE_VERSION)}`,
           {
             signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
           },
@@ -369,6 +437,9 @@ const make = Effect.gen(function* () {
       )
     return { package: packageName, version }
   })
+
+  const release = (method?: Method) =>
+    method === undefined || method === "curl" ? githubRelease() : upstreamRelease(method)
 
   // WinGet moderates every submission, so only its own index knows which release it can install.
   const wingetVersion = Effect.fnUntraced(function* () {
@@ -539,18 +610,18 @@ const make = Effect.gen(function* () {
           const installer = path.join(directory, "install")
           yield* runUpgrade({
             method,
-            command: ["curl", "-fsSL", "-o", installer, "https://opencode.ai/v2/install"],
-            displayCommand: ["curl", "-fsSL", "https://opencode.ai/v2/install"],
-            title: "Could not download the OpenCode installer",
-            retry: "Check your network, then run opencode upgrade again.",
+            command: ["curl", "-fsSL", "-o", installer, INSTALL_SCRIPT],
+            displayCommand: ["curl", "-fsSL", INSTALL_SCRIPT],
+            title: "Could not download the MOpenCode installer",
+            retry: "Check your network, then run mopencode upgrade again.",
           })
           return yield* retaining(
             method,
             runUpgrade({
               method,
               command: [bash, installer, "--version", version, "--no-modify-path"],
-              displayCommand: ["opencode", "upgrade", version, "--method", "curl"],
-              title: "The OpenCode installer failed",
+              displayCommand: ["mopencode", "upgrade", version, "--method", "curl"],
+              title: "The MOpenCode installer failed",
             }),
           )
         }
@@ -654,7 +725,7 @@ const make = Effect.gen(function* () {
       new Error(
         error
           ? managedMessage(error)
-          : "Could not detect the installation method. Update with your package manager or download the latest release.",
+          : "Could not detect the installation method. Reinstall MOpenCode with its installer, then run mopencode upgrade again.",
       ),
     )
   })
@@ -678,7 +749,7 @@ const make = Effect.gen(function* () {
       return {
         type: "unavailable" as const,
         message:
-          "Could not detect the installation method. Update with your package manager or download the latest release.",
+          "Could not detect the installation method. Reinstall MOpenCode with its installer, then run mopencode upgrade again.",
       }
     const version = yield* latest(detected)
     if (!parseReleaseVersion(version)) return yield* Effect.fail(new Error(`Invalid version: ${version}`))
