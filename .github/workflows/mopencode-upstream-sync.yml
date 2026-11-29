@@ -1,0 +1,134 @@
+name: upstream sync
+
+on:
+  schedule:
+    # Every day at 06:17 UTC, a little off the hour to avoid the crowd.
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  sync:
+    if: github.repository == 'smrdotgg/mopencode'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM_REPO: anomalyco/opencode
+      UPSTREAM_BRANCH: dev
+      SYNC_BRANCH: upstream-sync
+      BASE_BRANCH: dev
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Configure git
+        run: |
+          git config user.name "mopencode sync"
+          git config user.email "smrdotgg@users.noreply.github.com"
+
+      - name: Fetch upstream
+        id: fetch
+        run: |
+          set -euo pipefail
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git" 2>/dev/null || git remote set-url upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+          ahead="$(git rev-list --count "dev..upstream/${UPSTREAM_BRANCH}")"
+          echo "behind=$ahead" >> "$GITHUB_OUTPUT"
+          echo "Upstream has $ahead commit(s) not in dev"
+
+      - name: Start sync branch
+        if: steps.fetch.outputs.behind != '0'
+        run: |
+          set -euo pipefail
+          git checkout -B "$SYNC_BRANCH" dev
+          git merge --no-ff --no-edit "upstream/${UPSTREAM_BRANCH}" || echo "conflict=true" >> "$GITHUB_OUTPUT"
+        id: merge
+
+      - name: Report merge conflicts
+        if: steps.merge.outputs.conflict == 'true' || failure()
+        run: |
+          set -euo pipefail
+          files="$(git diff --name-only --diff-filter=U || true)"
+          git merge --abort || true
+          body="$RUNNER_TEMP/conflict.md"
+          {
+            echo "Automatic upstream sync could not merge \`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\` into \`${BASE_BRANCH}\`."
+            echo
+            echo "Conflicted files:"
+            echo
+            printf -- '- `%s`\n' $files
+            echo
+            echo "Run locally:"
+            echo
+            echo '```bash'
+            echo "git fetch upstream && git checkout -b ${SYNC_BRANCH} origin/${BASE_BRANCH}"
+            echo "git merge upstream/${UPSTREAM_BRANCH}"
+            echo "bun install && bun run --cwd packages/tui typecheck && bun run --cwd packages/opencode typecheck"
+            echo '```'
+          } > "$body"
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "Upstream sync blocked in:title" --json number -q '.[0].number')"
+          if [[ -n "$existing" ]]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "Upstream sync blocked" --body-file "$body"
+          fi
+
+      - name: Install dependencies
+        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict != 'true'
+        run: bun install
+
+      - name: Typecheck and test
+        id: validate
+        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict != 'true'
+        run: |
+          set -euo pipefail
+          bun run --cwd packages/tui typecheck
+          bun run --cwd packages/opencode typecheck
+          (cd packages/tui && bun test test/session-sidebar.test.ts test/component/dialog-session-list.test.ts)
+          (cd packages/opencode && bun test test/installation/installation.test.ts)
+
+      - name: Open or update pull request
+        id: pr
+        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict != 'true'
+        run: |
+          set -euo pipefail
+          git push --force-with-lease origin "$SYNC_BRANCH"
+          number="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$SYNC_BRANCH" --state open --json number -q '.[0].number')"
+          body="$RUNNER_TEMP/pr.md"
+          {
+            echo "Automated sync of \`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\`."
+            echo
+            echo "Validation: typecheck for \`packages/tui\` and \`packages/opencode\`, plus the mopencode sidebar and installation tests."
+          } > "$body"
+          if [[ -z "$number" ]]; then
+            number="$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE_BRANCH" --head "$SYNC_BRANCH" \
+              --title "chore: sync upstream ${UPSTREAM_BRANCH}" --body-file "$body" | grep -oE '[0-9]+$')"
+          else
+            gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - name: Auto-merge clean, validated update
+        if: steps.pr.outputs.number != '' && steps.validate.outcome == 'success'
+        run: gh pr merge "${{ steps.pr.outputs.number }}" --repo "$GITHUB_REPOSITORY" --squash --delete-branch --auto
+
+      - name: Flag validation failure
+        if: steps.pr.outputs.number != '' && steps.validate.outcome == 'failure'
+        run: |
+          gh pr comment "${{ steps.pr.outputs.number }}" --repo "$GITHUB_REPOSITORY" \
+            --body "Validation failed, so this update is waiting for a human. See the \`upstream sync\` workflow run for details."

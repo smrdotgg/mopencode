@@ -3568,6 +3568,7 @@ export class Session2 extends HeyApiClient {
       permission?: PermissionRuleset
       time?: {
         archived?: number
+        unarchive?: boolean
       }
     },
     options?: Options<never, ThrowOnError>,

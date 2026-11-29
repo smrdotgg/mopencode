@@ -9619,6 +9619,7 @@ export type SessionUpdateData = {
     permission?: PermissionRuleset
     time?: {
       archived?: number
+      unarchive?: boolean
     }
   }
   path: {

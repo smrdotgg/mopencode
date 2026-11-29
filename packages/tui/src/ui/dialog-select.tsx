@@ -214,6 +214,18 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
 
   const selected = createMemo(() => flat()[store.selected])
 
+  // Report every selection change, including programmatic moves (current item,
+  // clamped index after options shrink). Callers use this to show actions for
+  // the highlighted row rather than a stale value.
+  let notified: T | undefined
+  createEffect(() => {
+    const option = selected()
+    if (!option) return
+    if (isDeepEqual(option.value, notified)) return
+    notified = option.value
+    props.onMove?.(option)
+  })
+
   createEffect(
     on(
       () => props.options,
@@ -304,7 +316,6 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
       selection = option
       resetSelection = !preserve
     }
-    if (option) props.onMove?.(option)
     scrollToSelection(center)
   }
 

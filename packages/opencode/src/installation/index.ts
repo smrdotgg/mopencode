@@ -17,6 +17,11 @@ import { InstallationEvent } from "@opencode-ai/schema/installation-event"
 
 export type Method = "curl" | "npm" | "yarn" | "pnpm" | "bun" | "brew" | "scoop" | "choco" | "unknown"
 
+/** MOpenCode ships itself from its own GitHub releases, never OpenCode's infrastructure. */
+export const REPO = "smrdotgg/mopencode"
+export const BINARY = "mopencode"
+export const INSTALL_SCRIPT = `https://raw.githubusercontent.com/${REPO}/dev/install`
+
 export type ReleaseType = "patch" | "minor" | "major"
 
 export const Event = InstallationEvent
@@ -144,7 +149,7 @@ const layer: Layer.Layer<Service, never, HttpClient.HttpClient | AppProcess.Serv
 
     const upgradeCurl = Effect.fnUntraced(
       function* (target: string) {
-        const response = yield* httpOk.execute(HttpClientRequest.get("https://opencode.ai/install"))
+        const response = yield* httpOk.execute(HttpClientRequest.get(INSTALL_SCRIPT))
         const body = yield* response.text
         const bodyBytes = new TextEncoder().encode(body)
         const shell = yield* upgradeScriptShell()
@@ -172,6 +177,10 @@ const layer: Layer.Layer<Service, never, HttpClient.HttpClient | AppProcess.Serv
         }
       }),
       method: Effect.fn("Installation.method")(function* () {
+        // A mopencode binary is always upgraded by our own release installer, even
+        // when an unrelated global opencode-ai package exists on the machine.
+        if (path.basename(process.execPath).replace(/\.exe$/i, "") === BINARY) return "curl" as Method
+        if (process.execPath.includes(path.join(".mopencode", "bin"))) return "curl" as Method
         if (process.execPath.includes(path.join(".opencode", "bin"))) return "curl" as Method
         if (process.execPath.includes(path.join(".local", "bin"))) return "curl" as Method
         const exec = process.execPath.toLowerCase()
@@ -255,7 +264,7 @@ const layer: Layer.Layer<Service, never, HttpClient.HttpClient | AppProcess.Serv
         }
 
         const response = yield* httpOk.execute(
-          HttpClientRequest.get("https://api.github.com/repos/anomalyco/opencode/releases/latest").pipe(
+          HttpClientRequest.get(`https://api.github.com/repos/${REPO}/releases/latest`).pipe(
             HttpClientRequest.acceptJson,
           ),
         )
