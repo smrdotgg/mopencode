@@ -53,6 +53,8 @@ export const UpdatePayload = Schema.Struct({
   time: Schema.optional(
     Schema.Struct({
       archived: Schema.optional(Session.ArchivedTimestamp),
+      // Explicitly clears the archive time so settling is reversible.
+      unarchive: Schema.optional(Schema.Boolean),
     }),
   ),
 })

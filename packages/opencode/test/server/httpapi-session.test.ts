@@ -845,6 +845,34 @@ describe("session HttpApi", () => {
   )
 
   it.instance(
+    "clears the archive timestamp so settling is reversible",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const headers = { "x-opencode-directory": test.directory, "content-type": "application/json" }
+        const session = yield* createSession({ title: "settle" })
+
+        yield* requestJson<Session.Info>(pathFor(SessionPaths.update, { sessionID: session.id }), {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ time: { archived: 123 } }),
+        })
+        const unsettled = yield* requestJson<Session.Info>(pathFor(SessionPaths.update, { sessionID: session.id }), {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ time: { unarchive: true } }),
+        })
+        expect(unsettled.time.archived).toBeUndefined()
+
+        const listed = yield* requestJson<Session.Info[]>(SessionPaths.list, {
+          headers: { "x-opencode-directory": test.directory },
+        })
+        expect(listed.find((item) => item.id === session.id)?.time.archived).toBeUndefined()
+      }),
+    { git: true, config: { formatter: false, lsp: false } },
+  )
+
+  it.instance(
     "uses project-scoped path and directory precedence",
     () =>
       Effect.gen(function* () {
