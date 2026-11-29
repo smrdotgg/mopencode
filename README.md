@@ -8,6 +8,7 @@
   </a>
 </p>
 <p align="center">The open source AI coding agent.</p>
+<p align="center"><strong>This is the <code>mopencode</code> personal fork.</strong> See <a href="MOPENCODE.md">MOPENCODE.md</a> for the renamed binary, T3-style session sidebar, and self-hosted releases.</p>
 <p align="center">
   <a href="https://opencode.ai/discord"><img alt="Discord" src="https://img.shields.io/discord/1391832426048651334?style=flat-square&label=discord" /></a>
   <a href="https://www.npmjs.com/package/@opencode/cli"><img alt="npm" src="https://img.shields.io/npm/v/@opencode/cli?style=flat-square" /></a>

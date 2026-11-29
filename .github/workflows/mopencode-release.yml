@@ -1,0 +1,123 @@
+name: mopencode release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (without the leading v). Defaults to the next patch after the latest release."
+        required: false
+        type: string
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: mopencode-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # Forks never run the upstream publish workflow; this is the only release path.
+    if: github.repository == 'smrdotgg/mopencode'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Resolve version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION:-}"
+          if [[ -z "$version" && "$REF_NAME" == v* ]]; then
+            version="${REF_NAME#v}"
+          fi
+          if [[ -z "$version" ]]; then
+            latest="$(gh release view --json tagName -q .tagName --repo "$GITHUB_REPOSITORY" 2>/dev/null || true)"
+            if [[ -z "$latest" ]]; then
+              base="$(bun -e 'console.log((await Bun.file("packages/cli/package.json").json()).version)')"
+            else
+              base="${latest#v}"
+            fi
+            version="$(bun -e "const v='$base'.split('.').map(Number); v[2]=(v[2]||0)+1; console.log(v.join('.'))")"
+          fi
+          version="${version#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing v$version"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          notes="$(git log --oneline -40 --no-decorate | sed 's/^/- /')"
+          printf '%s\n' "$notes" > "$RUNNER_TEMP/notes.md"
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+              --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+
+      - name: Build binaries
+        env:
+          OPENCODE_VERSION: ${{ steps.version.outputs.version }}
+          OPENCODE_CHANNEL: latest
+        run: bun run --cwd packages/cli build
+
+      - name: Package release assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release
+          for directory in packages/cli/dist/cli-*; do
+            target="${directory#packages/cli/dist/cli-}"
+            if [[ "$target" == windows-* ]]; then
+              binary="$directory/bin/mopencode.exe"
+              asset="dist/release/mopencode-$target.zip"
+              (cd "$directory/bin" && zip -X -q "$GITHUB_WORKSPACE/$asset" mopencode.exe)
+            else
+              binary="$directory/bin/mopencode"
+              asset="dist/release/mopencode-$target.tar.gz"
+              tar --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "$asset" -C "$directory/bin" mopencode
+            fi
+            test -s "$binary"
+          done
+          ls -lh dist/release
+
+      - name: Smoke test the current platform binary
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ./packages/cli/dist/cli-linux-x64/bin/mopencode --version | tee "$RUNNER_TEMP/version.txt"
+          grep -q "$VERSION" "$RUNNER_TEMP/version.txt"
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: gh release upload "v$VERSION" --repo "$GITHUB_REPOSITORY" dist/release/* --clobber
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest
