@@ -240,6 +240,20 @@ const make = Effect.gen(function* () {
     process.platform === "win32" ? `${BINARY}.exe` : BINARY,
   )
   const curlBinary = yield* fs.realPath(curlPath).pipe(Effect.orElseSucceed(() => curlPath))
+  const runtime = path
+    .basename(executable)
+    .replace(/\.exe$/i, "")
+    .toLowerCase()
+  // A source checkout runs inside Bun or Node. Never mistake that runtime for an installed
+  // OpenCode package and hand it to a package manager, which would install the upstream package.
+  const sourceRuntime = ["bun", "node", "deno"].includes(runtime) && executable !== curlBinary
+  const sourceError = () =>
+    new UpgradeError({
+      title: "MOpenCode is running from source",
+      detail: `This executable is ${process.execPath}, not an installed MOpenCode release.`,
+      retry:
+        "Install MOpenCode with its GitHub Releases installer, or run the built mopencode binary from packages/cli/dist, then try again.",
+    })
 
   // On Windows a bare `bash` may be the WSL launcher, which cannot run the installer against Windows paths.
   const installerBash = Effect.fnUntraced(function* () {
@@ -250,9 +264,9 @@ const make = Effect.gen(function* () {
     if (bash && (yield* fs.exists(bash).pipe(Effect.orElseSucceed(() => false)))) return bash
     return yield* Effect.fail(
       new UpgradeError({
-        title: "Git Bash is required to update OpenCode",
-        detail: "The OpenCode installer runs with Git Bash on Windows, and it was not found.",
-        retry: "Install Git for Windows or set OPENCODE_GIT_BASH_PATH, then run opencode upgrade again.",
+        title: "Git Bash is required to update MOpenCode",
+        detail: "The MOpenCode installer runs with Git Bash on Windows, and it was not found.",
+        retry: "Install Git for Windows or set OPENCODE_GIT_BASH_PATH, then run mopencode upgrade again.",
       }),
     )
   })
@@ -268,6 +282,9 @@ const make = Effect.gen(function* () {
         .toLowerCase() === BINARY
     )
       return "curl"
+    // Source and development builds have no fork package-manager installation. Stopping here
+    // keeps a global upstream @opencode/cli from being selected and silently updated.
+    if (sourceRuntime) return
     if (installedFormula) return "brew"
     if (installedWinget) return "winget"
     if (!installedPackage || installedOwner) return
@@ -678,9 +695,10 @@ const make = Effect.gen(function* () {
   })
 
   const inspect = Effect.fnUntraced(function* () {
-    if (OPENCODE_LOCAL || ["1", "true"].includes(process.env.OPENCODE_DISABLE_AUTOUPDATE?.toLowerCase() ?? "")) {
+    const disabled = ["1", "true"].includes(process.env.OPENCODE_DISABLE_AUTOUPDATE?.toLowerCase() ?? "")
+    if (OPENCODE_LOCAL || sourceRuntime || disabled) {
       yield* Effect.logInfo("update check skipped", {
-        reason: OPENCODE_LOCAL ? "local-install" : "disabled",
+        reason: OPENCODE_LOCAL ? "local-install" : sourceRuntime ? "source-runtime" : "disabled",
         version: OPENCODE_VERSION,
         channel: OPENCODE_CHANNEL,
       })
@@ -708,6 +726,7 @@ const make = Effect.gen(function* () {
   })
 
   const install = Effect.fnUntraced(function* (version: string) {
+    if (sourceRuntime) return yield* Effect.fail(sourceError())
     const detected = yield* method()
     if (!detected) {
       yield* Effect.logWarning("update skipped: installation method not found")
@@ -727,16 +746,17 @@ const make = Effect.gen(function* () {
       new Error(
         error
           ? managedMessage(error)
-          : "Could not detect the installation method. Reinstall MOpenCode with its installer, then run mopencode upgrade again.",
+          : "Could not detect an installed MOpenCode release. Install MOpenCode with its GitHub Releases installer, then try again.",
       ),
     )
   })
 
   const check = Effect.fn("cli.updater.check")(function* () {
-    if (OPENCODE_LOCAL)
+    if (OPENCODE_LOCAL || sourceRuntime)
       return {
         type: "unavailable" as const,
-        message: "This build runs from a source checkout. Use an installed OpenCode release to check for updates.",
+        message:
+          "This build runs from source. Install MOpenCode with its GitHub Releases installer to enable updates.",
       }
     const detected = yield* method()
     if (!detected && installedOwner) {
@@ -751,7 +771,7 @@ const make = Effect.gen(function* () {
       return {
         type: "unavailable" as const,
         message:
-          "Could not detect the installation method. Reinstall MOpenCode with its installer, then run mopencode upgrade again.",
+          "Could not detect an installed MOpenCode release. Install MOpenCode with its GitHub Releases installer, then try again.",
       }
     const version = yield* latest(detected)
     if (!parseReleaseVersion(version)) return yield* Effect.fail(new Error(`Invalid version: ${version}`))

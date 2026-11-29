@@ -14,7 +14,7 @@ import { errorMessage } from "../../util/error"
 export default Runtime.handler(
   Commands.commands.uninstall,
   Effect.fn("cli.uninstall")(function* (input) {
-    intro("Uninstall OpenCode")
+    intro("Uninstall MOpenCode")
     const fs = yield* FileSystem.FileSystem
     const global = yield* Global.Service
     const updater = yield* Updater.Service
@@ -110,7 +110,9 @@ export default Runtime.handler(
     }
     if (method === "curl") {
       log.message("To finish removing the binary, run:")
-      log.info(`  rm '${process.execPath.replaceAll("'", "'\\''")}'`)
+      if (process.platform === "win32")
+        log.info(`  Remove-Item -LiteralPath '${process.execPath.replaceAll("'", "''")}'`)
+      else log.info(`  rm '${process.execPath.replaceAll("'", "'\\''")}'`)
     }
     if (errors.length) yield* Effect.fail(new Error(errors.join("\n")))
     outro("Done")

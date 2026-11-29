@@ -392,6 +392,29 @@ it.live("bun ignores install cache cleanup failures", () =>
   )
 })
 
+it.live("a JavaScript runtime is never treated as a package-manager install", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture(
+      () => ({ stdout: Buffer.from("@opencode/cli@2.3.4") }),
+      "@opencode/cli",
+      false,
+      "@opencode/cli",
+      undefined,
+      (root) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          yield* fs.writeFileString(
+            path.join(root, "package.json"),
+            JSON.stringify({ name: "@opencode/cli", bin: { node: "bin/node" } }),
+          )
+          return path.join(root, "bin", "node")
+        }),
+    )
+    expect(yield* test.updater.method()).toBeUndefined()
+    expect(test.commands).toEqual([])
+  }),
+)
+
 it.live("mopencode resolves curl updates from the fork's GitHub Releases", () =>
   Effect.gen(function* () {
     const test = yield* fixture(
