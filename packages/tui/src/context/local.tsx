@@ -1,7 +1,8 @@
-import { createStore } from "solid-js/store"
+import { createStore, produce } from "solid-js/store"
 import { dedupeWith } from "effect/Array"
 import { createSimpleContext } from "./helper"
-import { batch, createMemo, onCleanup } from "solid-js"
+import { batch, createEffect, createMemo, on, onCleanup } from "solid-js"
+import { DEFAULT_SHELVES, type SessionSidebarMeta, type SessionSidebarShelves } from "../session-sidebar"
 import { useEvent } from "./event"
 import path from "path"
 import { useTuiPaths } from "./runtime"
@@ -616,39 +617,104 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const model = createModel()
 
     function createSession() {
+      type Snooze = { until: number; at: number; questions?: string[] }
       const [sessionStore, setSessionStore] = createStore<{
         ready: boolean
         pinned: string[]
+        snoozed: Record<string, Snooze>
+        visited: Record<string, number>
+        completed: Record<string, number>
+        failed: Record<string, number>
+        shelves: SessionSidebarShelves
       }>({
         ready: false,
         pinned: [],
+        snoozed: {},
+        visited: {},
+        completed: {},
+        failed: {},
+        shelves: { ...DEFAULT_SHELVES },
       })
 
       const filePath = path.join(paths.state, "session.json")
       const state = {
         pending: false,
+        disposed: false,
       }
+      onCleanup(() => {
+        state.disposed = true
+      })
 
       function save() {
+        if (state.disposed) return
         if (!sessionStore.ready) {
           state.pending = true
           return
         }
         state.pending = false
+        // Sidebar state is a best-effort local cache. A write racing disposal or a
+        // removed state directory must not fail an unrelated render.
         void writeJsonAtomic(filePath, {
           pinned: sessionStore.pinned,
-        })
+          snoozed: sessionStore.snoozed,
+          visited: sessionStore.visited,
+          completed: sessionStore.completed,
+          failed: sessionStore.failed,
+          shelves: sessionStore.shelves,
+        }).catch(() => {})
+      }
+
+      function numbers(input: unknown) {
+        if (!input || typeof input !== "object" || Array.isArray(input)) return {}
+        return Object.fromEntries(
+          Object.entries(input).filter((entry): entry is [string, number] => typeof entry[1] === "number"),
+        )
+      }
+
+      function snoozes(input: unknown) {
+        if (!input || typeof input !== "object" || Array.isArray(input)) return {}
+        return Object.fromEntries(
+          Object.entries(input).flatMap(([id, value]) => {
+            if (!value || typeof value !== "object") return []
+            const until = (value as Record<string, unknown>).until
+            const at = (value as Record<string, unknown>).at
+            const questions = (value as Record<string, unknown>).questions
+            if (typeof until !== "number" || typeof at !== "number") return []
+            return [
+              [
+                id,
+                {
+                  until,
+                  at,
+                  questions: Array.isArray(questions)
+                    ? questions.filter((item): item is string => typeof item === "string")
+                    : undefined,
+                },
+              ],
+            ]
+          }),
+        )
       }
 
       readJson<unknown>(filePath)
         .then((x) => {
           if (!x || typeof x !== "object") return
-          const pinned = (x as Record<string, unknown>).pinned
-          if (Array.isArray(pinned))
+          const data = x as Record<string, unknown>
+          if (Array.isArray(data.pinned))
             setSessionStore(
               "pinned",
-              pinned.filter((item): item is string => typeof item === "string"),
+              data.pinned.filter((item): item is string => typeof item === "string"),
             )
+          setSessionStore("snoozed", snoozes(data.snoozed))
+          setSessionStore("visited", numbers(data.visited))
+          setSessionStore("completed", numbers(data.completed))
+          setSessionStore("failed", numbers(data.failed))
+          if (data.shelves && typeof data.shelves === "object")
+            setSessionStore("shelves", {
+              working: Boolean((data.shelves as Record<string, unknown>).working),
+              snoozed: Boolean((data.shelves as Record<string, unknown>).snoozed),
+              settled: Boolean((data.shelves as Record<string, unknown>).settled),
+            })
         })
         .catch(() => {})
         .finally(() => {
@@ -674,6 +740,40 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
               sessionStore.pinned.filter((x) => x !== sessionID),
             )
           }
+          setSessionStore(
+            "snoozed",
+            produce((draft) => delete draft[sessionID]),
+          )
+          setSessionStore(
+            "visited",
+            produce((draft) => delete draft[sessionID]),
+          )
+          setSessionStore(
+            "completed",
+            produce((draft) => delete draft[sessionID]),
+          )
+          setSessionStore(
+            "failed",
+            produce((draft) => delete draft[sessionID]),
+          )
+          save()
+        })
+      }
+
+      function isOpen(sessionID: string) {
+        return route.data.type === "session" && route.data.sessionID === sessionID
+      }
+
+      function markVisited(sessionID: string, at = Date.now()) {
+        batch(() => {
+          if ((sessionStore.visited[sessionID] ?? 0) >= at) return
+          setSessionStore("visited", sessionID, at)
+          // Visiting after the wake time clears the Woke badge and drops the spent snooze.
+          if ((sessionStore.snoozed[sessionID]?.until ?? Number.MAX_SAFE_INTEGER) <= at)
+            setSessionStore(
+              "snoozed",
+              produce((draft) => delete draft[sessionID]),
+            )
           save()
         })
       }
@@ -681,6 +781,47 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       event.on("session.deleted", (evt) => {
         prune(evt.data.sessionID)
       })
+
+      event.on("session.execution.succeeded", (evt) => {
+        const sessionID = evt.data.sessionID
+        batch(() => {
+          setSessionStore("completed", sessionID, Date.now())
+          setSessionStore(
+            "failed",
+            produce((draft) => delete draft[sessionID]),
+          )
+          if (isOpen(sessionID)) setSessionStore("visited", sessionID, Date.now())
+          save()
+        })
+      })
+
+      event.on("session.execution.failed", (evt) => {
+        const sessionID = evt.data.sessionID
+        batch(() => {
+          setSessionStore("failed", sessionID, Date.now())
+          if (isOpen(sessionID)) setSessionStore("visited", sessionID, Date.now())
+          save()
+        })
+      })
+
+      // T3 advances a visit watermark while the thread is on screen, so a run the
+      // user watches never leaves a Done badge behind. `on` keeps the watermark
+      // write out of the effect's dependency graph, which would otherwise loop.
+      createEffect(
+        on(
+          () => {
+            if (route.data.type !== "session") return
+            if (route.data.sessionID === "dummy") return
+            const session = data.session.get(route.data.sessionID)
+            return { sessionID: route.data.sessionID, updated: session?.time.updated ?? 0 }
+          },
+          (value) => {
+            if (!value) return
+            markVisited(value.sessionID, Math.max(Date.now(), value.updated))
+          },
+          { defer: true },
+        ),
+      )
 
       return {
         get ready() {
@@ -693,6 +834,54 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         isPinned(sessionID: string) {
           return sessionStore.pinned.includes(sessionID)
         },
+        meta(sessionID: string): SessionSidebarMeta {
+          return {
+            snoozedUntil: sessionStore.snoozed[sessionID]?.until,
+            snoozedAt: sessionStore.snoozed[sessionID]?.at,
+            snoozedQuestions: sessionStore.snoozed[sessionID]?.questions,
+            visitedAt: sessionStore.visited[sessionID],
+            completedAt: sessionStore.completed[sessionID],
+            failedAt: sessionStore.failed[sessionID],
+          }
+        },
+        shelves() {
+          return sessionStore.shelves
+        },
+        tracked() {
+          return Object.keys(sessionStore.snoozed)
+        },
+        toggleShelf(shelf: keyof SessionSidebarShelves) {
+          batch(() => {
+            setSessionStore("shelves", shelf, !sessionStore.shelves[shelf])
+            save()
+          })
+        },
+        markVisited,
+        markUnread(sessionID: string) {
+          const completedAt = sessionStore.completed[sessionID]
+          if (completedAt === undefined) return
+          batch(() => {
+            setSessionStore("visited", sessionID, completedAt - 1)
+            save()
+          })
+        },
+        snooze(sessionID: string, until: number) {
+          const questions = (data.session.form.list(sessionID) ?? []).map((item) => item.id)
+          batch(() => {
+            setSessionStore("snoozed", sessionID, { until, at: Date.now(), questions })
+            save()
+          })
+        },
+        wake(sessionID: string) {
+          batch(() => {
+            setSessionStore(
+              "snoozed",
+              produce((draft) => delete draft[sessionID]),
+            )
+            setSessionStore("visited", sessionID, Date.now())
+            save()
+          })
+        },
         togglePin(sessionID: string) {
           batch(() => {
             const exists = sessionStore.pinned.includes(sessionID)
@@ -700,6 +889,21 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
               ? sessionStore.pinned.filter((x) => x !== sessionID)
               : [...sessionStore.pinned, sessionID]
             setSessionStore("pinned", next)
+            save()
+          })
+        },
+        movePin(sessionID: string, direction: -1 | 1) {
+          const index = sessionStore.pinned.indexOf(sessionID)
+          const target = index + direction
+          if (index === -1 || target < 0 || target >= sessionStore.pinned.length) return
+          batch(() => {
+            setSessionStore(
+              "pinned",
+              produce((draft) => {
+                const [item] = draft.splice(index, 1)
+                draft.splice(target, 0, item)
+              }),
+            )
             save()
           })
         },

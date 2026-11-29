@@ -25,12 +25,13 @@ import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
 
 function session(id: string, title: string, updated: number) {
+  const time: { created: number; updated: number; archived?: number } = { created: updated, updated }
   return {
     id,
     projectID: "proj_test",
     cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-    time: { created: updated, updated },
+    time,
     title,
     location: { directory },
   }
@@ -184,8 +185,11 @@ test("a running current session keeps the current marker color on its spinner", 
     undefined,
     { current: "ses_B", running: ["ses_A", "ses_B"], newDesigns: true },
   )
+  await setup.app.waitForFrame((frame) => frame.includes("session-C"))
+  // Running sessions live behind the collapsed Working shelf, so expand it first.
+  setup.local.session.toggleShelf("working")
   await setup.app.waitForFrame((frame) => frame.split("\n").filter((line) => line.includes("⋯")).length === 2)
-  // The cursor opens on the top row, so the current row is drawn unselected.
+  // The cursor stays on the top row, so the current row is drawn unselected.
   await setup.app.waitForFrame((frame) =>
     frame.split("\n").some((line) => line.includes("┃") && line.includes("session-C")),
   )
@@ -199,4 +203,64 @@ test("a running current session keeps the current marker color on its spinner", 
   const selected = setup.theme.surface("dialog").text.formfield.selected.toInts()
   expect(spinner("session-B")).toEqual(selected)
   expect(spinner("session-A")).not.toEqual(selected)
+})
+
+test("settling archives a session and unsettle restores it", async () => {
+  const now = Date.now()
+  const sessions = [session("ses_a", "Session A", now), session("ses_b", "Session B", now - 1000)]
+  const requests: Array<{ sessionID: string; archived: boolean }> = []
+  await using setup = await renderSessionList(sessions, async (url, request) => {
+    const match = url.pathname.match(/^\/api\/session\/([^/]+)$/)
+    if (!match || request.method !== "PATCH") return undefined
+    const body = (await request.json()) as { archived?: boolean }
+    requests.push({ sessionID: match[1], archived: body.archived === true })
+    const target = sessions.find((item) => item.id === match[1])
+    if (target) target.time = { ...target.time, archived: body.archived ? Date.now() : undefined }
+    return new Response(null, { status: 204 })
+  })
+  await setup.app.waitForFrame((frame) => frame.includes("Session A"))
+
+  setup.app.mockInput.pressKey("o", { ctrl: true })
+  await setup.app.waitForFrame((frame) => frame.includes("Active · 1"))
+  await setup.app.waitForFrame((frame) => frame.includes("settle") || frame.includes("pin/unpin"))
+  expect(requests).toEqual([{ sessionID: "ses_a", archived: true }])
+
+  // The Settled shelf is last and collapsed; select its placeholder and expand it.
+  for (const _ of [1, 2, 3]) setup.app.mockInput.pressArrow("down")
+  await setup.app.waitForFrame((frame) => !frame.includes("pin/unpin"))
+  setup.app.mockInput.pressKey("g", { ctrl: true, shift: true })
+  await setup.app.waitForFrame((frame) => frame.includes("settled now"))
+
+  setup.app.mockInput.pressKey("o", { ctrl: true, shift: true })
+  await setup.app.waitForFrame((frame) => frame.includes("Active · 2"))
+  expect(requests.at(-1)).toEqual({ sessionID: "ses_a", archived: false })
+  expect(sessions[0].time.archived).toBeUndefined()
+})
+
+test("snoozing hides a session and waking restores it", async () => {
+  const now = Date.now()
+  await using setup = await renderSessionList([
+    session("ses_a", "Session A", now),
+    session("ses_b", "Session B", now - 1000),
+  ])
+  await setup.app.waitForFrame((frame) => frame.includes("Session A"))
+
+  setup.app.mockInput.pressKey("l", { ctrl: true })
+  await setup.app.waitForFrame((frame) => frame.includes("Snooze session"))
+  setup.app.mockInput.pressEnter()
+  await setup.app.waitForFrame((frame) => frame.includes("Active · 1") && frame.includes("Snoozed · 1"))
+  expect(setup.local.session.meta("ses_a").snoozedUntil).toBeGreaterThan(now)
+
+  // Move from the active row past Working to the collapsed Snoozed shelf. The
+  // action bar clears once a shelf row is selected, which tells us the selection moved.
+  await setup.app.waitForFrame((frame) => frame.includes("pin/unpin"))
+  setup.app.mockInput.pressArrow("down")
+  setup.app.mockInput.pressArrow("down")
+  await setup.app.waitForFrame((frame) => !frame.includes("pin/unpin"))
+  setup.app.mockInput.pressKey("g", { ctrl: true, shift: true })
+  await setup.app.waitForFrame((frame) => frame.includes("snoozed 1h"))
+
+  setup.app.mockInput.pressKey("l", { ctrl: true, shift: true })
+  await setup.app.waitForFrame((frame) => frame.includes("Active · 2"))
+  expect(setup.local.session.meta("ses_a").snoozedUntil).toBeUndefined()
 })
