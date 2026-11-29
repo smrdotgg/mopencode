@@ -17,6 +17,8 @@ export const BINARY = "mopencode"
 export const INSTALL_SCRIPT = `https://raw.githubusercontent.com/${REPO}/dev/install`
 
 export const methods = ["curl", "npm", "pnpm", "bun", "yarn", "vp", "brew", "winget"] as const
+/** MOpenCode's own builds only self-upgrade through its GitHub Releases installer. */
+export const upgradeMethods = ["curl"] as const
 
 export type Method = (typeof methods)[number]
 export type RunResult = { readonly type: "available" | "installed"; readonly version: string }

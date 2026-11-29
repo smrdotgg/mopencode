@@ -99,7 +99,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           Argument.withDescription("Version to upgrade to (with or without a leading v)"),
           Argument.optional,
         ),
-        method: Flag.Literals("method", Updater.methods).pipe(
+        method: Flag.Literals("method", Updater.upgradeMethods).pipe(
           Flag.withAlias("m"),
           Flag.withDescription("Installation method to use"),
           Flag.optional,

@@ -22,29 +22,29 @@ describe("upgrade command", () => {
     expect(result.stdout).toContain("Upgrade complete")
   })
 
-  test("resolves the latest version for an explicit method without detection", async () => {
-    const result = await cli(["--method", "pnpm"], { UPGRADE_TEST_METHOD: "brew" })
+  test("resolves the latest version for the curl method without detection", async () => {
+    const result = await cli(["--method", "curl"], { UPGRADE_TEST_METHOD: "brew" })
     expect(result.exitCode).toBe(0)
-    expect(result.events).toEqual([{ latest: "pnpm" }, { method: "pnpm", version: "0.0.0-beta-new" }])
+    expect(result.events).toEqual([{ latest: "curl" }, { method: "curl", version: "0.0.0-beta-new" }])
   })
 
   test("accepts an explicit version and method without detection or a version lookup", async () => {
-    const result = await cli(["v0.0.0-beta-target", "--method", "pnpm"])
+    const result = await cli(["v0.0.0-beta-target", "--method", "curl"])
     expect(result.exitCode).toBe(0)
-    expect(result.events).toEqual([{ method: "pnpm", version: "v0.0.0-beta-target" }])
+    expect(result.events).toEqual([{ method: "curl", version: "v0.0.0-beta-target" }])
     expect(result.stdout).toContain("0.0.0-beta-old → 0.0.0-beta-target")
   })
 
   test("accepts the short method flag and an explicit major upgrade", async () => {
-    const result = await cli(["2.0.0", "-m", "bun"])
+    const result = await cli(["2.0.0", "-m", "curl"])
     expect(result.exitCode).toBe(0)
-    expect(result.events).toEqual([{ method: "bun", version: "2.0.0" }])
+    expect(result.events).toEqual([{ method: "curl", version: "2.0.0" }])
   })
 
-  test("accepts vp as an explicit installation method", async () => {
+  test("only offers the fork's curl installation method", async () => {
     const result = await cli(["2.0.0", "--method", "vp"])
-    expect(result.exitCode).toBe(0)
-    expect(result.events).toEqual([{ method: "vp", version: "2.0.0" }])
+    expect(result.exitCode).not.toBe(0)
+    expect(result.events).toEqual([])
   })
 
   test("skips the already installed version", async () => {
