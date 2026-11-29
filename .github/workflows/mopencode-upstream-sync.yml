@@ -34,7 +34,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.3.14
+          bun-version: 1.4.4
 
       - name: Configure git
         run: |
@@ -78,7 +78,7 @@ jobs:
             echo '```bash'
             echo "git fetch upstream && git checkout -b ${SYNC_BRANCH} origin/${BASE_BRANCH}"
             echo "git merge upstream/${UPSTREAM_BRANCH}"
-            echo "bun install && bun run --cwd packages/tui typecheck && bun run --cwd packages/opencode typecheck"
+            echo "bun install && bun run --cwd packages/tui typecheck && bun run --cwd packages/cli typecheck"
             echo '```'
           } > "$body"
           existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "Upstream sync blocked in:title" --json number -q '.[0].number')"
@@ -102,9 +102,9 @@ jobs:
         run: |
           set -euo pipefail
           bun run --cwd packages/tui typecheck
-          bun run --cwd packages/opencode typecheck
-          (cd packages/tui && bun test test/session-sidebar.test.ts test/component/dialog-session-list.test.ts)
-          (cd packages/opencode && bun test test/installation/installation.test.ts)
+          bun run --cwd packages/cli typecheck
+          (cd packages/tui && bun test test/session-sidebar.test.ts test/cli/tui/dialog-session-list.test.tsx test/cli/tui/dialog-session-list-actions.test.tsx)
+          (cd packages/cli && bun test test/updater-install.test.ts)
 
       - name: Close a stale blocked report
         if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict != 'true'
@@ -125,7 +125,7 @@ jobs:
           {
             echo "Automated sync of \`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\`."
             echo
-            echo "Validation: typecheck for \`packages/tui\` and \`packages/opencode\`, plus the mopencode sidebar and installation tests."
+            echo "Validation: typecheck for \`packages/tui\` and \`packages/cli\`, plus the mopencode sidebar and updater tests."
           } > "$body"
           if [[ -z "$number" ]]; then
             number="$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE_BRANCH" --head "$SYNC_BRANCH" \

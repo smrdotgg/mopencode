@@ -18,7 +18,10 @@ import {
 const NOW = Date.UTC(2026, 4, 14, 12, 0, 0)
 const HOUR = 60 * 60 * 1000
 
-function session(id: string, input: { updated?: number; archived?: number; parentID?: string } = {}): SessionSidebarInput {
+function session(
+  id: string,
+  input: { updated?: number; archived?: number; parentID?: string } = {},
+): SessionSidebarInput {
   return {
     id,
     title: id,
@@ -34,7 +37,7 @@ function session(id: string, input: { updated?: number; archived?: number; paren
 function state(input: {
   session?: SessionSidebarInput
   meta?: SessionSidebarMeta
-  status?: "idle" | "busy" | "retry"
+  status?: "idle" | "running" | "busy" | "retry"
   approvals?: number
   questions?: string[]
   now?: number
@@ -49,6 +52,7 @@ function state(input: {
 
 describe("session sidebar status", () => {
   test("classifies a busy session as working", () => {
+    expect(state({ status: "running" }).status).toBe("working")
     expect(state({ status: "busy" }).status).toBe("working")
     expect(state({ status: "retry" }).status).toBe("working")
     expect(state({ status: "idle" }).status).toBe("ready")
@@ -94,12 +98,8 @@ describe("snooze", () => {
   })
 
   test("a failure after snoozing raises a hand, an older one does not", () => {
-    expect(
-      sessionRaisedHand({ activity: {}, meta: { snoozedAt: NOW - 1000, failedAt: NOW - 2000 } }),
-    ).toBe(false)
-    expect(
-      sessionRaisedHand({ activity: {}, meta: { snoozedAt: NOW - 1000, failedAt: NOW } }),
-    ).toBe(true)
+    expect(sessionRaisedHand({ activity: {}, meta: { snoozedAt: NOW - 1000, failedAt: NOW - 2000 } })).toBe(false)
+    expect(sessionRaisedHand({ activity: {}, meta: { snoozedAt: NOW - 1000, failedAt: NOW } })).toBe(true)
   })
 
   test("an expired snooze shows Woke until visited", () => {

@@ -5,7 +5,7 @@
 export type SessionSidebarInput = {
   id: string
   parentID?: string
-  title: string
+  title?: string
   directory?: string
   path?: string
   time: { created: number; updated: number; archived?: number }
@@ -21,19 +21,14 @@ export type SessionSidebarMeta = {
 }
 
 export type SessionSidebarActivity = {
-  status?: "idle" | "busy" | "retry"
+  // `running` is the current client status; `busy` and `retry` remain accepted so older callers
+  // (and the operation vocabulary from the first port) keep classifying as working.
+  status?: "idle" | "running" | "busy" | "retry"
   approvals?: number
   questions?: string[]
 }
 
-export type SessionSidebarStatus =
-  | "approval"
-  | "input"
-  | "working"
-  | "failed"
-  | "woke"
-  | "done"
-  | "ready"
+export type SessionSidebarStatus = "approval" | "input" | "working" | "failed" | "woke" | "done" | "ready"
 
 export type SessionSidebarState = {
   status: SessionSidebarStatus
@@ -79,10 +74,7 @@ export function isIndefiniteSnooze(until: number) {
 }
 
 // Only a request for the user or a fresh failure ends a snooze early. Completed runs never do.
-export function sessionRaisedHand(input: {
-  activity: SessionSidebarActivity
-  meta: SessionSidebarMeta
-}): boolean {
+export function sessionRaisedHand(input: { activity: SessionSidebarActivity; meta: SessionSidebarMeta }): boolean {
   if ((input.activity.approvals ?? 0) > 0) return true
   const questions = input.activity.questions ?? []
   const known = new Set(input.meta.snoozedQuestions ?? [])
@@ -90,11 +82,7 @@ export function sessionRaisedHand(input: {
   return input.meta.failedAt !== undefined && (input.meta.snoozedAt ?? 0) < input.meta.failedAt
 }
 
-export function effectiveSnoozed(input: {
-  activity: SessionSidebarActivity
-  meta: SessionSidebarMeta
-  now: number
-}) {
+export function effectiveSnoozed(input: { activity: SessionSidebarActivity; meta: SessionSidebarMeta; now: number }) {
   const until = input.meta.snoozedUntil
   if (until === undefined) return false
   if (until <= input.now) return false
@@ -152,7 +140,8 @@ function sessionSidebarStatus(input: {
   if ((input.activity.approvals ?? 0) > 0) return "approval"
   if ((input.activity.questions?.length ?? 0) > 0) return "input"
   if (hasUnseenFailure(input.meta)) return "failed"
-  if (input.activity.status === "busy" || input.activity.status === "retry") return "working"
+  if (input.activity.status === "running" || input.activity.status === "busy" || input.activity.status === "retry")
+    return "working"
   if (input.woke) return "woke"
   if (hasUnseenCompletion(input.meta)) return "done"
   return "ready"
@@ -194,19 +183,13 @@ export function partitionSessionSidebar(input: {
     active: rows
       .filter(
         (row) =>
-          !row.state.archived &&
-          !row.state.snoozed &&
-          !pinnedSet.has(row.session.id) &&
-          row.state.status !== "working",
+          !row.state.archived && !row.state.snoozed && !pinnedSet.has(row.session.id) && row.state.status !== "working",
       )
       .toSorted((a, b) => b.session.time.updated - a.session.time.updated),
     working: rows
       .filter(
         (row) =>
-          !row.state.archived &&
-          !row.state.snoozed &&
-          !pinnedSet.has(row.session.id) &&
-          row.state.status === "working",
+          !row.state.archived && !row.state.snoozed && !pinnedSet.has(row.session.id) && row.state.status === "working",
       )
       .toSorted((a, b) => b.session.time.updated - a.session.time.updated),
     snoozed: rows
@@ -262,7 +245,7 @@ export function snoozePresets(now: number, formatTime = defaultTimeLabel): Snooz
 }
 
 function nextMonday(now: Date) {
-  const days = ((1 - now.getDay() + 7) % 7) || 7
+  const days = (1 - now.getDay() + 7) % 7 || 7
   const date = new Date(now)
   date.setDate(date.getDate() + days)
   date.setHours(9, 0, 0, 0)
@@ -339,11 +322,7 @@ export function shelfForSection(section: keyof SessionSidebarSections): keyof Se
 }
 
 /** The route session stays visible even when its shelf is collapsed, as T3's routeThreadOnly does. */
-export function visibleSectionRows(input: {
-  rows: SessionSidebarRow[]
-  expanded: boolean
-  routeSessionID?: string
-}) {
+export function visibleSectionRows(input: { rows: SessionSidebarRow[]; expanded: boolean; routeSessionID?: string }) {
   if (input.expanded) return input.rows
   return input.rows.filter((row) => row.session.id === input.routeSessionID)
 }

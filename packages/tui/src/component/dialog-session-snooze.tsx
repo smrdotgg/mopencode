@@ -30,31 +30,34 @@ export function DialogSessionSnooze(props: { sessionID: string; onDone?: () => v
           title: preset.label,
           footer: preset.whenLabel,
           value: preset.id,
-          onSelect: () => apply(preset.until),
         })),
         {
           title: "Custom…",
           footer: "90m, 3h, 2d or YYYY-MM-DD HH:MM",
           value: "custom",
-          onSelect: () => {
-            dialog.replace(() => (
-              <DialogPrompt
-                title="Snooze until"
-                placeholder="e.g. 90m, 3h, 2d, 2026-05-15 09:00"
-                onConfirm={(value) => {
-                  const until = parseCustomSnooze(value, Date.now())
-                  if (until === undefined) {
-                    toast.show({ variant: "warning", message: "That snooze time is not in the future" })
-                    return
-                  }
-                  apply(until)
-                }}
-              />
-            ))
-          },
         },
       ]}
-      onSelect={() => {}}
+      onSelect={(option) => {
+        if (option.value === "custom") {
+          dialog.replace(() => (
+            <DialogPrompt
+              title="Snooze until"
+              placeholder="e.g. 90m, 3h, 2d, 2026-05-15 09:00"
+              onConfirm={(value) => {
+                const until = parseCustomSnooze(value, Date.now())
+                if (until === undefined) {
+                  toast.show({ variant: "warning", message: "That snooze time is not in the future" })
+                  return
+                }
+                apply(until)
+              }}
+            />
+          ))
+          return
+        }
+        const preset = presets().find((item) => item.id === option.value)
+        if (preset) apply(preset.until)
+      }}
     />
   )
 }
