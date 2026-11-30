@@ -22,7 +22,7 @@ Options:
 
 Examples:
     curl -fsSL https://raw.githubusercontent.com/smrdotgg/mopencode/dev/install | bash
-    curl -fsSL https://raw.githubusercontent.com/smrdotgg/mopencode/dev/install | bash -s -- --version 1.0.0
+    curl -fsSL https://raw.githubusercontent.com/smrdotgg/mopencode/dev/install | bash -s -- --version 2.4.3-mopencode.1
     ./install --binary /path/to/mopencode
 EOF
 }
@@ -169,15 +169,14 @@ else
       target="$target-musl"
     fi
 
-    if ! command -v tar >/dev/null 2>&1; then
-        echo -e "${RED}Error: 'tar' is required but not installed.${NC}"
-        exit 1
-    fi
-
     if [ "$os" = "windows" ]; then
         archive_ext=".zip"
     else
         archive_ext=".tar.gz"
+        if ! command -v tar >/dev/null 2>&1; then
+            echo -e "${RED}Error: 'tar' is required but not installed.${NC}"
+            exit 1
+        fi
     fi
     if [ -z "$requested_version" ]; then
         metadata=$(curl -fsSL https://api.github.com/repos/smrdotgg/mopencode/releases/latest || true)
@@ -315,7 +314,7 @@ download_with_progress() {
 
 download_and_install() {
     print_message info "\n${MUTED}Installing ${NC}$APP ${MUTED}version: ${NC}$specific_version"
-    local tmp_dir="${TMPDIR:-/tmp}/opencode_install_$$"
+    local tmp_dir="${TMPDIR:-/tmp}/mopencode_install_$$"
     mkdir -p "$tmp_dir"
     install_tmp_dir="$tmp_dir"
     trap cleanup_download EXIT
@@ -337,19 +336,40 @@ download_and_install() {
     fi
 
     if [[ "$filename" == *.zip ]]; then
-        if ! command -v unzip >/dev/null 2>&1; then
-            echo -e "${RED}Error: 'unzip' is required but not installed.${NC}"
-            exit 1
+        # Git Bash does not always ship unzip. bsdtar handles zip as well, so use whichever exists.
+        extracted=false
+        if command -v unzip >/dev/null 2>&1; then
+            unzip -q "$tmp_dir/$filename" -d "$tmp_dir" && extracted=true
         fi
-        unzip -q "$tmp_dir/$filename" -d "$tmp_dir"
+        if [ "$extracted" = "false" ] && [ ! -f "$tmp_dir/$binary_name" ] && [ ! -f "$tmp_dir/$SOURCE_APP" ]; then
+            if command -v tar >/dev/null 2>&1; then
+                tar -xf "$tmp_dir/$filename" -C "$tmp_dir"
+            else
+                echo -e "${RED}Error: neither 'unzip' nor 'tar' could extract $filename.${NC}"
+                exit 1
+            fi
+        fi
     else
         tar -xzf "$tmp_dir/$filename" -C "$tmp_dir"
     fi
+
+    # Accept archives that contain either mopencode.exe (current) or mopencode (older fork builds).
+    local source_binary="$tmp_dir/$binary_name"
+    if [ ! -f "$source_binary" ]; then
+        source_binary="$tmp_dir/$SOURCE_APP"
+    fi
+    if [ ! -f "$source_binary" ]; then
+        echo -e "${RED}Error: $filename does not contain $binary_name or $SOURCE_APP.${NC}"
+        exit 1
+    fi
+
     local installed_binary="$APP"
     if [ "$os" = "windows" ]; then
         installed_binary="$APP.exe"
+        # Windows resolves mopencode by extension. Remove a stale extensionless copy from older installs.
+        rm -f "$INSTALL_DIR/$APP"
     fi
-    mv "$tmp_dir/$binary_name" "$INSTALL_DIR/$installed_binary"
+    mv "$source_binary" "$INSTALL_DIR/$installed_binary"
     chmod 755 "$INSTALL_DIR/$installed_binary"
     cleanup_download
 }
@@ -358,7 +378,10 @@ install_from_binary() {
     print_message info "\n${MUTED}Installing ${NC}$APP ${MUTED}from: ${NC}$binary_path"
     local installed_binary="$APP"
     case "$(uname -s)" in
-        MINGW*|MSYS*|CYGWIN*) installed_binary="$APP.exe" ;;
+        MINGW*|MSYS*|CYGWIN*)
+            installed_binary="$APP.exe"
+            rm -f "$INSTALL_DIR/$APP"
+            ;;
     esac
     cp "$binary_path" "$INSTALL_DIR/$installed_binary"
     chmod 755 "$INSTALL_DIR/$installed_binary"
@@ -463,6 +486,16 @@ if [[ "$no_modify_path" != "true" ]]; then
             ;;
         esac
     fi
+fi
+
+install_os="${os:-}"
+if [ -z "$install_os" ]; then
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) install_os="windows" ;;
+    esac
+fi
+if [ "$install_os" = "windows" ]; then
+    print_message warning "Windows: add $INSTALL_DIR to your user PATH to run mopencode from PowerShell or cmd."
 fi
 
 if [ -n "${GITHUB_ACTIONS-}" ] && [ "${GITHUB_ACTIONS}" == "true" ]; then

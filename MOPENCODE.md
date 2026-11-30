@@ -16,7 +16,7 @@ directory (`~/.mopencode/bin`) are new.
 
 ## Current base
 
-The fork now tracks the current upstream OpenCode 2.4.3 line (`upstream/dev` at `c3532611c7`)
+The fork tracks the current upstream OpenCode 2.4.3 line (`upstream/dev` at `c3532611c7`)
 instead of the original 1.18.11 line. That move changed the architecture the fork builds on:
 
 - the CLI, build scripts and installers live in `packages/cli`;
@@ -27,8 +27,30 @@ instead of the original 1.18.11 line. That move changed the architecture the for
 - sessions expose `time.idle`, `time.viewed` and `outcome` directly.
 
 The sidebar and fork naming were re-ported onto that layout rather than merged file-by-file.
-`dev` still contains the old merge history; this migration lives on `current-upstream` until it
-is reviewed and integrated.
+`dev` keeps the old fork history and the upstream migration merged at `523b1aee41`. Check the
+base of any build with:
+
+```bash
+git fetch origin dev
+git fetch upstream dev
+git merge-base origin/dev upstream/dev
+```
+
+## Versioning
+
+Fork releases are `<upstream-version>-mopencode.<revision>`, for example
+`2.4.3-mopencode.1`. The upstream base stays visible in `mopencode --version`, the Git tag, the
+release notes and `mopencode-manifest.json`. The suffix also keeps the fork's tags clear of the
+upstream `v<upstream-version>` tags.
+
+- Revisions increment for changes released on the same upstream base.
+- Moving to a new upstream version starts that base at revision 1.
+- The release workflow reads the upstream base from `git merge-base <dev-head> upstream/dev`; it
+  never guesses from the previous fork release.
+- A release for an older base is rejected. Release from the current `dev` head only.
+
+The old `v1.18.12`/`v1.18.13` tags predate the 2.4.3 migration, so they are not used to derive
+new versions. The next release is `2.4.3-mopencode.1`.
 
 ## Install
 
@@ -37,8 +59,15 @@ curl -fsSL https://raw.githubusercontent.com/smrdotgg/mopencode/dev/install | ba
 ```
 
 The script downloads `mopencode-<target>.tar.gz` (or `.zip` on Windows) from
-`smrdotgg/mopencode` GitHub Releases and installs `~/.mopencode/bin/mopencode`. It does not use
-OpenCode's npm registry packages or `opencode.ai` install/update services.
+`smrdotgg/mopencode` GitHub Releases and installs `~/.mopencode/bin/mopencode`
+(`%USERPROFILE%\.mopencode\bin\mopencode.exe` on Windows). It does not use OpenCode's npm registry
+packages or `opencode.ai` install/update services.
+
+On Windows, run the installer from Git Bash. The script accepts either archive member name used
+by fork releases (`mopencode.exe` currently, `mopencode` in older archives), extracts with
+`unzip` or the `tar` bundled with Git for Windows, and removes a stale extensionless copy.
+Add `%USERPROFILE%\.mopencode\bin` to your Windows user `PATH` to run `mopencode` from PowerShell
+or `cmd`; the script updates the Git Bash profile only.
 
 You can also build from source:
 
@@ -51,8 +80,8 @@ OPENCODE_VERSION=2.4.3-mopencode.1 bun run packages/cli/script/build.ts --single
 ## Upgrade
 
 ```bash
-mopencode upgrade            # latest smrdotgg/mopencode release
-mopencode upgrade 2.4.3      # a specific release
+mopencode upgrade                     # latest smrdotgg/mopencode release
+mopencode upgrade 2.4.3-mopencode.2   # a specific fork release
 ```
 
 `mopencode upgrade` resolves `https://api.github.com/repos/smrdotgg/mopencode/releases/latest`
@@ -61,24 +90,61 @@ and runs this repository's `install` script. A binary named `mopencode` (or inst
 consult OpenCode's external release infrastructure. The TUI's update-available prompt uses the
 same updater service.
 
-Releases are built by [`.github/workflows/mopencode-release.yml`](.github/workflows/mopencode-release.yml)
-on manual dispatch or on a `v*` tag. The workflow computes the next patch version, builds every
-platform with `packages/cli/script/build.ts`, packages `mopencode-<target>` archives, smoke-tests
-the Linux x64 binary, and publishes the draft release.
+Source and development runs are different. `mopencode upgrade` from a source checkout does not
+fall back to npm (or another package manager) and cannot silently install the upstream
+`opencode-ai` package. Build and run the binary (`packages/cli/dist/.../bin/mopencode`) or use an
+installed release. An explicit `mopencode upgrade <version> --method curl` still uses this fork's
+GitHub Releases.
+
+Releases are built by [`.github/workflows/mopencode-release.yml`](.github/workflows/mopencode-release.yml):
+
+- manual dispatch from `dev` releases the current `dev` head;
+- a human merge of an upstream-sync pull request reaches `dev` as a normal push, so its `check`
+  run triggers a release;
+- token-driven sync merges do not create push workflow runs (GitHub suppresses events created by
+  `GITHUB_TOKEN`). The sync workflow therefore dispatches the release workflow explicitly with
+  the exact merged `dev` SHA; `workflow_dispatch` is exempt from that suppression;
+- every path validates the exact release SHA before publishing: `check` (lint/typecheck) and the
+  `check-test` release gate (unit tests, Linux/Windows builds, and browser suites on Linux). A failed gate
+  skips the build/publish job entirely;
+- the workflow refuses to build an older base or publish if `dev` moved during validation or the
+  build, so a release always identifies and matches the integrated head it was cut from;
+- it builds every advertised target with `packages/cli/script/build.ts`, packages
+  `mopencode-<target>.tar.gz` (or `.zip` on Windows), checks each archive contains the expected
+  binary, smoke-tests the Linux x64 binary, and publishes the release with
+  `mopencode-manifest.json` (fork commit, upstream base commit and version) plus `SHA256SUMS`.
+
+To cut a release by hand from the current `dev` head:
+
+```bash
+gh workflow run mopencode-release.yml --repo smrdotgg/mopencode --ref dev
+gh run watch --repo smrdotgg/mopencode
+```
 
 ## Upstream sync
 
 [`.github/workflows/mopencode-upstream-sync.yml`](.github/workflows/mopencode-upstream-sync.yml)
 runs daily (and on demand):
 
-- fetches `anomalyco/opencode@dev`;
+- fetches `anomalyco/opencode@dev` and records its commit and version in the pull request;
 - merges it into an `upstream-sync` branch;
 - runs typechecks for `packages/tui` and `packages/cli` plus the sidebar and updater tests;
-- opens or updates a pull request into `dev`, and enables squash auto-merge only when the merge and
-  validation are clean;
+- opens or updates a pull request into `dev`, and merges it with a **merge commit** only when the
+  merge and validation are clean. It first attempts an immediate merge; if branch protection
+  requires auto-merge it waits for the result. The merge commit keeps upstream history as an
+  ancestor, so the next daily run reports no upstream commits and becomes a no-op. Squash merges
+  would break that convergence and open a no-op sync forever;
+- closes a converged sync pull request and a stale `Upstream sync blocked` issue instead of
+  leaving stale reports behind;
 - reports merge conflicts in an `Upstream sync blocked` issue instead of inventing a resolution.
 
-The existing sync-blocked issue (#2) stays open until this migration is integrated and released.
+GitHub does not start push workflows for events created with `GITHUB_TOKEN`, so a token-driven
+merge would leave the normal `check` trigger unused. After reading the merged commit, the sync
+workflow dispatches `mopencode release` with that exact `dev` SHA. The release workflow validates
+that SHA through `check` and `check-test`, checks that it is still the `dev` head, and only then
+publishes. A human merge of the same pull request takes the normal `check` → release path. The
+existing sync-blocked issue (#2) stays open until the current fork migration is integrated and
+released.
 
 ## Session sidebar
 
@@ -170,7 +236,7 @@ bun install
 bun run --cwd packages/tui typecheck
 bun run --cwd packages/cli typecheck
 (cd packages/tui && bun test test/session-sidebar.test.ts test/cli/tui/dialog-session-list.test.tsx test/cli/tui/dialog-session-list-actions.test.tsx)
-(cd packages/cli && bun test test/updater-install.test.ts)
+(cd packages/cli && bun test test/updater-install.test.ts test/install-script.test.ts test/mopencode-workflows.test.ts)
 ```
 
 The sidebar model lives in `packages/tui/src/session-sidebar.ts` with tests in
@@ -182,13 +248,8 @@ The sidebar model lives in `packages/tui/src/session-sidebar.ts` with tests in
 
 ## Remaining follow-up
 
-Migration scope is complete, but these are intentionally left for later workers:
+The sidebar migration and release/sync hygiene are complete. These remain:
 
-- Windows installer details and archive handling (the old pre-2.4 workflow was never exercised
-  on Windows).
-- Release/sync hygiene: `packages/cli/script/pack.ts`, npm package names and the upstream
-  `release.yml` still describe upstream distribution. Only the fork's
-  `mopencode-release.yml`/`mopencode-upstream-sync.yml` paths were migrated here.
 - A focused sidebar-parity pass (extra sorting/action affordances) after this migration lands.
 - Sync-blocked issue #2 stays open until the integrated fork is released.
 
