@@ -56,7 +56,7 @@ jobs:
   affected:
     name: affected packages
     if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    runs-on: ${{ github.repository == 'smrdotgg/mopencode' && 'ubuntu-latest' || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ github.repository == 'smrdotgg/mopencode' && 'ubuntu-24.04' || 'blacksmith-4vcpu-ubuntu-2404' }}
     outputs:
       e2e: ${{ steps.packages.outputs.app }}
     steps:
@@ -93,7 +93,7 @@ jobs:
         # The release gate skips Windows while Bun crashes in the file watcher on Windows runners in about one run
         # in five.
         settings: ${{ fromJSON((github.event_name == 'pull_request' || inputs.release_gate) && '[{"name":"linux"}]' || '[{"name":"linux"},{"name":"windows"}]') }}
-    runs-on: ${{ matrix.settings.name == 'windows' && (github.repository == 'smrdotgg/mopencode' && 'windows-latest' || 'blacksmith-4vcpu-windows-2025') || (github.repository == 'smrdotgg/mopencode' && 'ubuntu-latest' || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ matrix.settings.name == 'windows' && (github.repository == 'smrdotgg/mopencode' && 'windows-latest' || 'blacksmith-4vcpu-windows-2025') || (github.repository == 'smrdotgg/mopencode' && 'ubuntu-24.04' || 'blacksmith-4vcpu-ubuntu-2404') }}
     defaults:
       run:
         shell: bash
@@ -113,6 +113,12 @@ jobs:
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
+
+      # Upstream's Blacksmith images include ripgrep. GitHub-hosted Linux images do not, and the
+      # search tests intentionally refuse the app's network fallback download.
+      - name: Install ripgrep
+        if: ${{ github.repository == 'smrdotgg/mopencode' && runner.os == 'Linux' }}
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep
 
       - name: Test Effect simplification rules
         if: runner.os == 'Linux'
@@ -174,7 +180,7 @@ jobs:
         settings:
           - name: linux
           - name: windows
-    runs-on: ${{ matrix.settings.name == 'windows' && (github.repository == 'smrdotgg/mopencode' && 'windows-latest' || 'blacksmith-4vcpu-windows-2025') || (github.repository == 'smrdotgg/mopencode' && 'ubuntu-latest' || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ matrix.settings.name == 'windows' && (github.repository == 'smrdotgg/mopencode' && 'windows-latest' || 'blacksmith-4vcpu-windows-2025') || (github.repository == 'smrdotgg/mopencode' && 'ubuntu-24.04' || 'blacksmith-4vcpu-ubuntu-2404') }}
     defaults:
       run:
         shell: bash
@@ -251,7 +257,7 @@ jobs:
             shard: 2/2
           - id: session-ui-components
           - id: app-components
-    runs-on: ${{ matrix.settings.name == 'windows' && (github.repository == 'smrdotgg/mopencode' && 'windows-latest' || 'blacksmith-4vcpu-windows-2025') || (github.repository == 'smrdotgg/mopencode' && 'ubuntu-latest' || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ matrix.settings.name == 'windows' && (github.repository == 'smrdotgg/mopencode' && 'windows-latest' || 'blacksmith-4vcpu-windows-2025') || (github.repository == 'smrdotgg/mopencode' && 'ubuntu-24.04' || 'blacksmith-4vcpu-ubuntu-2404') }}
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-browsers
       # Beta only (packages/app/e2e/QUARANTINE.md): gate legs skip quarantined tests, retry once and stop after 8
