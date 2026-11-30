@@ -56,7 +56,7 @@ jobs:
   affected:
     name: affected packages
     if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ github.repository == 'smrdotgg/mopencode' && 'ubuntu-latest' || 'blacksmith-4vcpu-ubuntu-2404' }}
     outputs:
       e2e: ${{ steps.packages.outputs.app }}
     steps:
@@ -92,8 +92,8 @@ jobs:
         # Pull requests and the release gate run Linux only; Windows runs the same tests on pushes and nightly runs.
         # The release gate skips Windows while Bun crashes in the file watcher on Windows runners in about one run
         # in five.
-        settings: ${{ fromJSON((github.event_name == 'pull_request' || inputs.release_gate) && '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"}]' || '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"},{"name":"windows","host":"blacksmith-4vcpu-windows-2025"}]') }}
-    runs-on: ${{ matrix.settings.host }}
+        settings: ${{ fromJSON((github.event_name == 'pull_request' || inputs.release_gate) && '[{"name":"linux"}]' || '[{"name":"linux"},{"name":"windows"}]') }}
+    runs-on: ${{ matrix.settings.name == 'windows' && (github.repository == 'smrdotgg/mopencode' && 'windows-latest' || 'blacksmith-4vcpu-windows-2025') || (github.repository == 'smrdotgg/mopencode' && 'ubuntu-latest' || 'blacksmith-4vcpu-ubuntu-2404') }}
     defaults:
       run:
         shell: bash
@@ -173,10 +173,8 @@ jobs:
       matrix:
         settings:
           - name: linux
-            host: blacksmith-4vcpu-ubuntu-2404
           - name: windows
-            host: blacksmith-4vcpu-windows-2025
-    runs-on: ${{ matrix.settings.host }}
+    runs-on: ${{ matrix.settings.name == 'windows' && (github.repository == 'smrdotgg/mopencode' && 'windows-latest' || 'blacksmith-4vcpu-windows-2025') || (github.repository == 'smrdotgg/mopencode' && 'ubuntu-latest' || 'blacksmith-4vcpu-ubuntu-2404') }}
     defaults:
       run:
         shell: bash
@@ -240,7 +238,7 @@ jobs:
       matrix:
         # The release gate runs the Linux browser suites only: the Windows legs still fail on dev pushes often
         # enough that a stable release must not wait for them. Pushes and nightly runs cover Windows.
-        settings: ${{ fromJSON(inputs.release_gate && '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"}]' || '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"},{"name":"windows","host":"blacksmith-4vcpu-windows-2025"}]') }}
+        settings: ${{ fromJSON(inputs.release_gate && '[{"name":"linux"}]' || '[{"name":"linux"},{"name":"windows"}]') }}
         quarantine: ${{ fromJSON(inputs.quarantine && '[true]' || '[false]') }}
         # Playwright splits whole spec files across shards by test count, not duration. Every app-N
         # entry must use the same total, and the entries must cover 1..total. The service worker suite
@@ -253,7 +251,7 @@ jobs:
             shard: 2/2
           - id: session-ui-components
           - id: app-components
-    runs-on: ${{ matrix.settings.host }}
+    runs-on: ${{ matrix.settings.name == 'windows' && (github.repository == 'smrdotgg/mopencode' && 'windows-latest' || 'blacksmith-4vcpu-windows-2025') || (github.repository == 'smrdotgg/mopencode' && 'ubuntu-latest' || 'blacksmith-4vcpu-ubuntu-2404') }}
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-browsers
       # Beta only (packages/app/e2e/QUARANTINE.md): gate legs skip quarantined tests, retry once and stop after 8

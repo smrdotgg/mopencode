@@ -87,6 +87,19 @@ test("release accepts an exact head SHA and only publishes after full validation
   expect(publish.if).toContain("needs.verify-test.result == 'success'")
 })
 
+test("fork validation falls back from unavailable Blacksmith runners", () => {
+  for (const file of ["check.yml", "check-test.yml"]) {
+    const lines = read(file).split("\n")
+    for (const line of lines) {
+      if (!line.includes("blacksmith-")) continue
+      expect(line).toContain("github.repository == 'smrdotgg/mopencode'")
+    }
+  }
+  expect(read("check.yml")).toContain("'ubuntu-latest'")
+  expect(read("check-test.yml")).toContain("'windows-latest'")
+  expect(read("check-test.yml")).not.toContain("host: blacksmith-")
+})
+
 test("reusable validation workflows do not share the caller's concurrency group", () => {
   const check = parse("check.yml")
   const checkTest = parse("check-test.yml")
