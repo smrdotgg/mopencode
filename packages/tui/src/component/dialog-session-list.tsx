@@ -253,7 +253,7 @@ export function DialogSessionList(props: { workingExitGraceMs?: number } = {}) {
   // The server's run outcome and viewed watermark survive TUI restarts, so a
   // completion or failure that happened while closed still reads as unseen.
   // Local event timestamps remain for servers and runs without that detail.
-  function sessionMeta(session: SessionSidebarInput): SessionSidebarMeta {
+  function sessionMeta(session: SessionSidebarInput, running = false): SessionSidebarMeta {
     const meta = local.session.meta(session.id)
     const idle = session.time.idle
     let completedAt = meta.completedAt
@@ -264,6 +264,10 @@ export function DialogSessionList(props: { workingExitGraceMs?: number } = {}) {
       completedAt = session.outcome === "succeeded" ? (idle ?? meta.completedAt) : undefined
       failedAt = session.outcome === "failed" ? (idle ?? meta.failedAt) : undefined
     }
+    // A retry already running supersedes the previous run's failure, however it
+    // was started. Without this, a remote/scheduled retry keeps the stale
+    // Failed marker until the next run finishes and syncs its outcome.
+    if (running) failedAt = undefined
     return {
       ...meta,
       completedAt,
@@ -304,8 +308,8 @@ export function DialogSessionList(props: { workingExitGraceMs?: number } = {}) {
     const at = now()
     const pinned = pinnedSet()
     const observations = allSessions().flatMap((session) => {
-      const meta = sessionMeta(session)
       const value = activity(session)
+      const meta = sessionMeta(session, value.status === "running")
       const state = sessionSidebarState({ session, meta, activity: value, now: at })
       return [
         {
@@ -354,7 +358,7 @@ export function DialogSessionList(props: { workingExitGraceMs?: number } = {}) {
   const sections = createMemo(() =>
     partitionSessionSidebar({
       sessions: sessions(),
-      meta: (session) => sessionMeta(session),
+      meta: (session) => sessionMeta(session, activity(session).status === "running"),
       activity: (session) => activity(session),
       pinned: local.session.pinned(),
       now: now(),
@@ -704,8 +708,8 @@ export function DialogSessionList(props: { workingExitGraceMs?: number } = {}) {
     const section = sectionOf(id)
     if (!section) return []
     const session = sessions().find((item) => item.id === id)
-    const meta = session ? sessionMeta(session) : local.session.meta(id)
     const working = session ? activity(session).status === "running" : false
+    const meta = session ? sessionMeta(session, working) : local.session.meta(id)
     const snoozed = section === "snoozed"
     const settled = section === "settled"
     return [

@@ -621,3 +621,20 @@ test("un-settling preserves an unseen Done badge and anchors Active order", asyn
   expect(setup.local.session.meta("ses_settled").unsettledAt).toBeGreaterThan(0)
   expect(frame).not.toContain("Settled · 1")
 })
+
+test("a remotely started retry shows Working over a stale failed server snapshot", async () => {
+  const now = Date.now()
+  const snapshot = session("ses_remote", "Remote retry", now, undefined, {
+    idle: now - 5000,
+    viewed: now - 6000,
+    outcome: "failed",
+  })
+  await using setup = await renderSessionList([snapshot], undefined, { running: ["ses_remote"] })
+  const frame = await setup.app.waitForFrame((frame) => frame.includes("Working · 1"))
+  expect(setup.local.session.meta("ses_remote").failedAt).toBeUndefined()
+  expect(frame).not.toContain("Active · 1")
+
+  setup.local.session.toggleShelf("working")
+  const expanded = await setup.app.waitForFrame((frame) => frame.includes("Remote retry"))
+  expect(expanded).not.toMatch(/Remote retry\s+x/)
+})
