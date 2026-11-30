@@ -26,6 +26,7 @@ type Workflow = {
   readonly on?: Record<string, Trigger>
   readonly jobs: Record<string, Job>
   readonly permissions?: Record<string, string>
+  readonly concurrency?: { readonly group?: string }
 }
 
 const workflows = path.resolve(import.meta.dir, "../../../.github/workflows")
@@ -84,6 +85,17 @@ test("release accepts an exact head SHA and only publishes after full validation
   expect(publish.needs).toEqual(["plan", "verify-check", "verify-test"])
   expect(publish.if).toContain("needs.verify-check.result == 'success'")
   expect(publish.if).toContain("needs.verify-test.result == 'success'")
+})
+
+test("reusable validation workflows do not share the caller's concurrency group", () => {
+  const check = parse("check.yml")
+  const checkTest = parse("check-test.yml")
+  // In a reusable workflow github.workflow is the caller's name, so using it here made check
+  // and check-test share `mopencode release-<run_id>` and cancel each other.
+  expect(check.concurrency?.group).toContain("format('check-{0}'")
+  expect(check.concurrency?.group).not.toContain("github.workflow")
+  expect(checkTest.concurrency?.group).toContain("format('check-test-{0}'")
+  expect(checkTest.concurrency?.group).not.toContain("github.workflow")
 })
 
 test("check and check-test accept an explicit release ref", () => {
