@@ -114,6 +114,12 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
+      # Upstream's Blacksmith images include ripgrep. GitHub-hosted Linux images do not, and the
+      # search tests intentionally refuse the app's network fallback download.
+      - name: Install ripgrep
+        if: ${{ github.repository == 'smrdotgg/mopencode' && runner.os == 'Linux' }}
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep
+
       - name: Test Effect simplification rules
         if: runner.os == 'Linux'
         run: bun run test:effect-simplification-rules

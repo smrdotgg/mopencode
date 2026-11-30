@@ -88,6 +88,7 @@ test("release accepts an exact head SHA and only publishes after full validation
 })
 
 test("fork validation falls back from unavailable Blacksmith runners", () => {
+  const checkTest = parse("check-test.yml")
   for (const file of ["check.yml", "check-test.yml"]) {
     const lines = read(file).split("\n")
     for (const line of lines) {
@@ -98,6 +99,9 @@ test("fork validation falls back from unavailable Blacksmith runners", () => {
   expect(read("check.yml")).toContain("'ubuntu-24.04'")
   expect(read("check-test.yml")).toContain("'windows-latest'")
   expect(read("check-test.yml")).not.toContain("host: blacksmith-")
+  const ripgrep = step(checkTest.jobs.unit, "Install ripgrep")
+  expect(ripgrep.if).toContain("github.repository == 'smrdotgg/mopencode'")
+  expect(ripgrep.run).toContain("apt-get install -y")
   expect(read("mopencode-release.yml")).not.toContain("runs-on: ubuntu-latest")
   expect(read("mopencode-release.yml")).toContain("runs-on: ubuntu-24.04")
 })
