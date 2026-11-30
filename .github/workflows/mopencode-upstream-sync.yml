@@ -14,6 +14,7 @@ permissions:
   contents: write
   pull-requests: write
   issues: write
+  actions: write
 
 jobs:
   sync:
@@ -145,9 +146,9 @@ jobs:
             echo "- Upstream base: \`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\` \`${{ steps.fetch.outputs.sha }}\` (${{ steps.fetch.outputs.version }})"
             echo "- Merge strategy: merge commit, so upstream history remains an ancestor of \`${BASE_BRANCH}\` and future syncs converge to no changes."
             echo
-            echo "Validation: typecheck for \`packages/tui\` and \`packages/cli\`, plus the mopencode sidebar and updater tests."
+            echo "Sync validation: typecheck for \`packages/tui\` and \`packages/cli\`, plus the mopencode sidebar and updater tests."
             echo
-            echo "After the validated merge reaches \`${BASE_BRANCH}\`, \`check\` triggers \`mopencode release\` for that exact commit."
+            echo "After the merge, this workflow dispatches \`mopencode release\` with the exact merged dev SHA. The release workflow runs \`check\` (lint/typecheck) and the \`check-test\` release gate (unit tests, Linux/Windows builds, browser suites) for that SHA before publishing. A failed gate blocks the release."
           } > "$body"
           if [[ -z "$number" ]]; then
             number="$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE_BRANCH" --head "$SYNC_BRANCH" \
@@ -157,17 +158,70 @@ jobs:
           fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
 
-      - name: Auto-merge clean, validated update
+      - name: Merge validated update
+        id: merge-pr
         if: steps.pr.outputs.number != '' && steps.validate.outcome == 'success'
         run: |
           set -euo pipefail
-          # A merge commit keeps upstream ancestry. Squash merges would make
-          # `dev..upstream/dev` non-zero forever and open a no-op sync every day.
-          gh pr merge "${{ steps.pr.outputs.number }}" --repo "$GITHUB_REPOSITORY" \
-            --merge --auto --delete-branch \
-            --match-head-commit "$(git rev-parse HEAD)" \
-            --subject "chore: sync upstream ${UPSTREAM_BRANCH}" \
+          number="${{ steps.pr.outputs.number }}"
+          head="$(git rev-parse HEAD)"
+          merge_args=(
+            --repo "$GITHUB_REPOSITORY"
+            --merge
+            --delete-branch
+            --match-head-commit "$head"
+            --subject "chore: sync upstream ${UPSTREAM_BRANCH}"
             --body "Merged upstream ${UPSTREAM_REPO}@${UPSTREAM_BRANCH} at ${{ steps.fetch.outputs.sha }}."
+          )
+
+          # Prefer an immediate merge commit so the release dispatch below has a known SHA.
+          # Fall back to auto-merge only when branch protection requires it, then wait for the
+          # merge result instead of relying on a suppressed push workflow.
+          if gh pr merge "$number" "${merge_args[@]}"; then
+            echo "Merged $number directly."
+          else
+            gh pr merge "$number" "${merge_args[@]}" --auto
+            state=""
+            for _ in $(seq 1 120); do
+              state="$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json state -q .state)"
+              [[ "$state" == "MERGED" ]] && break
+              [[ "$state" == "CLOSED" ]] && { echo "Pull request $number closed without merging." >&2; exit 1; }
+              sleep 10
+            done
+            [[ "$state" == "MERGED" ]] || { echo "Pull request $number did not merge within the wait window." >&2; exit 1; }
+          fi
+
+          merge_sha=""
+          for _ in $(seq 1 30); do
+            merge_sha="$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json mergeCommit -q .mergeCommit.oid)"
+            [[ -n "$merge_sha" ]] && break
+            sleep 2
+          done
+          [[ -n "$merge_sha" ]] || { echo "Could not read the merge commit for $number." >&2; exit 1; }
+
+          current=""
+          for _ in $(seq 1 30); do
+            current="$(git ls-remote origin "refs/heads/${BASE_BRANCH}" | cut -f1)"
+            [[ "$current" == "$merge_sha" ]] && break
+            sleep 2
+          done
+          if [[ "$current" != "$merge_sha" ]]; then
+            echo "dev is at $current, not the merged commit $merge_sha; refusing to dispatch a stale release." >&2
+            exit 1
+          fi
+          echo "sha=$merge_sha" >> "$GITHUB_OUTPUT"
+          echo "Merged $number at $merge_sha."
+
+      - name: Dispatch release for the merged dev head
+        if: steps.merge-pr.outputs.sha != ''
+        env:
+          MERGED_SHA: ${{ steps.merge-pr.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # GITHUB_TOKEN-created merges do not trigger push workflows. workflow_dispatch is exempt
+          # from that suppression, so launch the release explicitly for the exact merged commit.
+          gh workflow run mopencode-release.yml --repo "$GITHUB_REPOSITORY" --ref "$BASE_BRANCH" \
+            -f head_sha="$MERGED_SHA" -f automated=true
 
       - name: Flag validation failure
         if: steps.pr.outputs.number != '' && steps.validate.outcome == 'failure'

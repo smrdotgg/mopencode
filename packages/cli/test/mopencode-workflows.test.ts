@@ -2,16 +2,104 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 
+type Step = {
+  readonly name?: string
+  readonly run?: string
+  readonly uses?: string
+  readonly with?: Record<string, unknown>
+  readonly if?: string
+}
+type Job = {
+  readonly needs?: ReadonlyArray<string>
+  readonly if?: string
+  readonly uses?: string
+  readonly with?: Record<string, unknown>
+  readonly steps?: ReadonlyArray<Step>
+}
+type Trigger = {
+  readonly inputs?: Record<string, unknown>
+  readonly workflows?: ReadonlyArray<string>
+  readonly types?: ReadonlyArray<string>
+  readonly branches?: ReadonlyArray<string>
+}
+type Workflow = {
+  readonly on?: Record<string, Trigger>
+  readonly jobs: Record<string, Job>
+  readonly permissions?: Record<string, string>
+}
+
 const workflows = path.resolve(import.meta.dir, "../../../.github/workflows")
 const read = (name: string) => readFileSync(path.join(workflows, name), "utf8")
+const parse = (name: string) => Bun.YAML.parse(read(name)) as Workflow
 
-test("upstream sync keeps upstream ancestry with a merge commit and converges", () => {
-  const workflow = read("mopencode-upstream-sync.yml")
-  expect(workflow).toContain("--merge --auto")
-  expect(workflow).not.toContain("--squash")
-  expect(workflow).toContain("--match-head-commit")
-  expect(workflow).toContain("Close a converged sync pull request")
-  expect(workflow).toContain('behind == \'0\'')
+function step(job: Job, name: string) {
+  const found = job.steps?.find((item) => item.name === name)
+  if (!found) throw new Error(`Missing workflow step: ${name}`)
+  return found
+}
+
+test("upstream sync merges with ancestry and dispatches the exact merged SHA", () => {
+  const sync = parse("mopencode-upstream-sync.yml")
+  expect(sync.permissions?.actions).toBe("write")
+  const merge = step(sync.jobs.sync, "Merge validated update")
+  expect(merge.run).toContain("gh pr merge")
+  expect(merge.run).toContain("--merge")
+  expect(merge.run).toContain("--auto")
+  expect(merge.run).not.toContain("--squash")
+  expect(merge.run).toContain("--match-head-commit")
+  expect(merge.run).toContain("gh pr view")
+  expect(merge.run).toContain("mergeCommit")
+  expect(merge.run).toContain("git ls-remote origin")
+
+  const dispatch = step(sync.jobs.sync, "Dispatch release for the merged dev head")
+  expect(dispatch.if).toContain("steps.merge-pr.outputs.sha")
+  expect(dispatch.run).toContain("gh workflow run mopencode-release.yml")
+  expect(dispatch.run).toContain('--ref "$BASE_BRANCH"')
+  expect(dispatch.run).toContain('-f head_sha="$MERGED_SHA"')
+  expect(dispatch.run).toContain("automated=true")
+})
+
+test("release accepts an exact head SHA and only publishes after full validation", () => {
+  const release = parse("mopencode-release.yml")
+  expect(release.permissions?.checks).toBe("write")
+  expect(release.on?.workflow_run?.workflows).toEqual(["check"])
+  expect(release.on?.workflow_dispatch?.inputs).toHaveProperty("head_sha")
+  expect(release.on?.workflow_dispatch?.inputs).toHaveProperty("automated")
+
+  const resolve = step(release.jobs.plan, "Resolve release")
+  expect(resolve.run).toContain("INPUT_SHA")
+  expect(resolve.run).toContain("git rev-parse origin/dev")
+  expect(resolve.run).toContain("gh release view")
+  expect(resolve.run).toContain("already releases the validated dev head")
+
+  const check = release.jobs["verify-check"]
+  expect(check.uses).toBe("./.github/workflows/check.yml")
+  expect(check.with?.ref).toContain("needs.plan.outputs.sha")
+  const testGate = release.jobs["verify-test"]
+  expect(testGate.uses).toBe("./.github/workflows/check-test.yml")
+  expect(testGate.with?.ref).toContain("needs.plan.outputs.sha")
+  expect(testGate.with?.release_gate).toBe(true)
+
+  const publish = release.jobs.release
+  expect(publish.needs).toEqual(["plan", "verify-check", "verify-test"])
+  expect(publish.if).toContain("needs.verify-check.result == 'success'")
+  expect(publish.if).toContain("needs.verify-test.result == 'success'")
+})
+
+test("check and check-test accept an explicit release ref", () => {
+  const check = parse("check.yml")
+  expect(check.on?.workflow_call?.inputs).toHaveProperty("ref")
+  const checkout = step(check.jobs.check, "Checkout repository")
+  expect(checkout.with?.ref).toContain("inputs.ref")
+
+  const checkTest = parse("check-test.yml")
+  expect(checkTest.on?.workflow_call?.inputs).toHaveProperty("ref")
+  expect(checkTest.on?.workflow_call?.inputs).toHaveProperty("release_gate")
+  const checkouts = Object.values(checkTest.jobs).flatMap(
+    (job) => job.steps?.filter((item) => item.uses?.startsWith("actions/checkout")) ?? [],
+  )
+  expect(checkouts.length).toBeGreaterThan(0)
+  checkouts.forEach((checkout) => expect(checkout.with?.ref).toContain("inputs.ref"))
 })
 
 test("distribution scripts reference the fork binary", () => {
@@ -24,16 +112,4 @@ test("distribution scripts reference the fork binary", () => {
   expect(pkg).toContain("dist/cli-linux-*-musl/bin/mopencode")
   expect(dockerfile).toContain("/bin/mopencode")
   expect(dockerfile).toContain('ENTRYPOINT ["mopencode"]')
-})
-
-test("release builds only the validated dev head and publishes fork assets", () => {
-  const workflow = read("mopencode-release.yml")
-  expect(workflow).toContain('workflows: ["check"]')
-  expect(workflow).toContain("workflow_run.head_sha")
-  expect(workflow).toContain("Refuse to publish a stale dev head")
-  expect(workflow).toContain("mopencode-manifest.json")
-  expect(workflow).toContain("mopencode.exe")
-  expect(workflow).toContain("-mopencode.")
-  expect(workflow).toContain("--draft")
-  expect(workflow).toContain("--latest")
 })

@@ -19,6 +19,10 @@ on:
         default: false
   workflow_call:
     inputs:
+      ref:
+        description: "Commit to validate. Defaults to the caller's SHA."
+        required: false
+        type: string
       quarantine:
         description: Run only the quarantined browser tests (packages/app/e2e/QUARANTINE.md)
         type: boolean
@@ -45,7 +49,7 @@ env:
   AFFECTED: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
   # Pull requests diff against the merge's first parent; pushes diff against the previous dev head.
   TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.event.before }}
-  TURBO_SCM_HEAD: ${{ github.sha }}
+  TURBO_SCM_HEAD: ${{ inputs.ref || github.sha }}
 
 jobs:
   # Only the browser suites need this, and pull requests run no browser suites.
@@ -59,6 +63,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
@@ -96,6 +101,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           token: ${{ secrets.GITHUB_TOKEN }}
           # Pull requests diff against the merge's first parent; pushes diff against the previous dev head.
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
@@ -178,6 +184,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
@@ -259,6 +266,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Setup Node

@@ -99,9 +99,16 @@ GitHub Releases.
 Releases are built by [`.github/workflows/mopencode-release.yml`](.github/workflows/mopencode-release.yml):
 
 - manual dispatch from `dev` releases the current `dev` head;
-- a successful `check` run for an upstream-sync merge on `dev` releases that merge automatically;
-- the workflow refuses to build an older base or publish if `dev` moved during the build, so a
-  release always identifies and matches the integrated head it was cut from;
+- a human merge of an upstream-sync pull request reaches `dev` as a normal push, so its `check`
+  run triggers a release;
+- token-driven sync merges do not create push workflow runs (GitHub suppresses events created by
+  `GITHUB_TOKEN`). The sync workflow therefore dispatches the release workflow explicitly with
+  the exact merged `dev` SHA; `workflow_dispatch` is exempt from that suppression;
+- every path validates the exact release SHA before publishing: `check` (lint/typecheck) and the
+  `check-test` release gate (unit tests, Linux/Windows builds and browser suites). A failed gate
+  skips the build/publish job entirely;
+- the workflow refuses to build an older base or publish if `dev` moved during validation or the
+  build, so a release always identifies and matches the integrated head it was cut from;
 - it builds every advertised target with `packages/cli/script/build.ts`, packages
   `mopencode-<target>.tar.gz` (or `.zip` on Windows), checks each archive contains the expected
   binary, smoke-tests the Linux x64 binary, and publishes the release with
@@ -122,18 +129,22 @@ runs daily (and on demand):
 - fetches `anomalyco/opencode@dev` and records its commit and version in the pull request;
 - merges it into an `upstream-sync` branch;
 - runs typechecks for `packages/tui` and `packages/cli` plus the sidebar and updater tests;
-- opens or updates a pull request into `dev`, and enables **merge-commit** auto-merge only when the
-  merge and validation are clean. The merge commit keeps upstream history as an ancestor, so the
-  next daily run reports no upstream commits and becomes a no-op. Squash merges would break that
-  convergence and open a no-op sync forever;
+- opens or updates a pull request into `dev`, and merges it with a **merge commit** only when the
+  merge and validation are clean. It first attempts an immediate merge; if branch protection
+  requires auto-merge it waits for the result. The merge commit keeps upstream history as an
+  ancestor, so the next daily run reports no upstream commits and becomes a no-op. Squash merges
+  would break that convergence and open a no-op sync forever;
 - closes a converged sync pull request and a stale `Upstream sync blocked` issue instead of
   leaving stale reports behind;
 - reports merge conflicts in an `Upstream sync blocked` issue instead of inventing a resolution.
 
-Once `dev` receives the merge, the normal `check` workflow validates it. A successful `check` for a
-`chore: sync upstream` merge then triggers `mopencode release` for that exact commit, so an
-installed `mopencode` can upgrade to the tracked upstream change. The existing sync-blocked issue
-(#2) stays open until the current fork migration is integrated and released.
+GitHub does not start push workflows for events created with `GITHUB_TOKEN`, so a token-driven
+merge would leave the normal `check` trigger unused. After reading the merged commit, the sync
+workflow dispatches `mopencode release` with that exact `dev` SHA. The release workflow validates
+that SHA through `check` and `check-test`, checks that it is still the `dev` head, and only then
+publishes. A human merge of the same pull request takes the normal `check` → release path. The
+existing sync-blocked issue (#2) stays open until the current fork migration is integrated and
+released.
 
 ## Session sidebar
 
