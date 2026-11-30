@@ -3,9 +3,10 @@
 `mopencode` is a personal, public fork of [anomalyco/opencode](https://github.com/anomalyco/opencode)
 for day-to-day use. It keeps upstream OpenCode intact and adds two things:
 
-1. A session sidebar modeled on the [T3 Code](https://github.com/pingdotgg/t3code) sidebar:
-   pinned, active, working, snoozed and settled (archived) sessions, with status indicators,
-   snooze presets, manual pin order, unread completion markers and mark-unread.
+1. A session sidebar modeled on the [T3 Code](https://github.com/pingdotgg/t3code) sidebar,
+   in both the desktop/web permanent left rail and the terminal TUI: pinned, active, working,
+   snoozed and settled (archived) sessions, with status indicators, snooze presets, manual pin
+   order, unread completion markers and mark-unread.
 2. A self-contained install/release/upgrade path (`mopencode` binary, GitHub Releases under
    `smrdotgg/mopencode`, automated upstream sync).
 
@@ -146,7 +147,130 @@ publishes. A human merge of the same pull request takes the normal `check` → r
 existing sync-blocked issue (#2) stays open until the current fork migration is integrated and
 released.
 
-## Session sidebar
+## Desktop and web session sidebar
+
+The primary sidebar is the permanent left rail in the browser-served web app and in the desktop
+app, which shares `packages/app`. The TUI adaptation below is a separate surface: it keeps the
+same semantics but lives in a terminal dialog.
+
+### Where it is served
+
+`mopencode serve` serves `packages/app/dist` through the embedded CLI assets
+(`packages/cli/src/services/web-ui.ts`, `packages/cli/src/app-assets.ts`). Building the CLI from
+this checkout therefore changes the web URL, not only Electron. For local browser verification:
+
+```bash
+bun run --cwd packages/app build
+OPENCODE_VERSION=2.4.3-mopencode.1 bun run packages/cli/script/build.ts --single --skip-install
+XDG_DATA_HOME=/tmp/mopencode-data XDG_CONFIG_HOME=/tmp/mopencode-config \
+  XDG_STATE_HOME=/tmp/mopencode-state \
+  packages/cli/dist/cli-linux-x64/bin/mopencode serve --port 4196
+# open http://127.0.0.1:4196/
+```
+
+Use the server password printed on startup for HTTP Basic auth (`opencode:<password>`). The rail
+needs a vertical session layout: Settings → General → Interface → Side (or
+`appearance.tabLayout: "vertical"`). On phones the layout still uses the mobile drawer.
+
+### How it is selected
+
+The fork adds `sidebarOrganize: "sessions"` and makes it the default. The previous `"list"`
+setting is read as `"sessions"`, so existing installs get the T3 rail without changing a setting.
+`"tabs"` keeps the plain vertical tab strip; `customize`, `recent`, `consolidated` and `inbox`
+remain available where upstream offers them. The permanent Home, Search sessions, Automations and
+New session actions are unchanged; the T3 list replaces only the session content below them.
+
+### What the rail does
+
+- **Pinned** — a new pin goes on top (T3), rows drag to reorder, and the same pins are shared with
+  the Recent layout. Moving a pin is undoable.
+- **Active** — recently returned sessions first. With the Working section off, Active uses T3's
+  fractional manual order keys and the same drag/menu ordering. A reopened row is anchored at its
+  un-settle time; implied order keys survive restarts.
+- **Working** — sessions whose own or child status is running, ordered by recent activity, with a
+  two-second exit grace before a stopped run returns to Active. The shelf is collapsed by default,
+  shows its count, and always keeps the open session visible.
+- **Snoozed** — 1 hour, 3 hours, this evening, tomorrow, next week, indefinitely, or a custom
+  duration/date and time. Rows show a compact wake label. A new question, approval, failure or
+  user message from another client ends a snooze early and shows Woke until the row is visited.
+- **Settled** — native OpenCode archive, newest first, paged 10 at a time and 25 more per step.
+  Settling clears pins, snoozes and manual order; un-settling anchors the row above saved Active
+  order. Both are undoable.
+- **Drafts** — open composer drafts stay reachable above the session sections with their discard
+  action.
+- **Status** — approval, input, working, failed, done (green completion dot), woke and ready. The
+  rail reads native `session.status`, session family activity, permissions/forms,
+  `time.idle`, `time.viewed`, `outcome` and the notification store. Opening a row advances the
+  server's viewed watermark, so watched work never leaves a Done badge.
+- **Search** — title search through the server's `session.list` filter, including settled
+  sessions, with 50-row pages. The rail search is local to the rail; the existing global Search
+  sessions action still opens the command palette.
+- **Actions** — pin/unpin, snooze, wake, settle/unsettle, rename, mark read/unread, copy path,
+  copy session ID/title/project ID, open, close tab and delete. Rename uses the shared dialog;
+  deleting uses the native two-step dialog. Pin, snooze, wake, settle and un-settle offer Undo.
+- **Empty and failure states** — no sessions, no search results, search failure/retry, and loading.
+- **Keyboard, focus and direction** — rows are Tab stops with an inset focus ring, Enter/Space
+  opens, F2 renames, the existing `mod+1`–`9`, `alt+up/down` and unread-step shortcuts work over
+  the visible rows, the row menu is keyboard reachable, and layout uses logical CSS so RTL mirrors
+  the rail.
+
+Session pin order is stored in `opencode.global.dat:sidebar.recent` (shared with Recent).
+Snoozes, visit watermarks, early wakes, manual Active order, un-settle anchors, the Working
+section preference and shelf expansion live in `opencode.global.dat:sidebar.t3`. Both are local to
+the browser profile/window origin; OpenCode's `Session.Info` has no server-side pin, snooze or
+order fields, so they do not sync between machines or clients.
+
+### Desktop T3 audit: deliberate differences
+
+The port was checked against T3's `apps/web/src/components/Sidebar.tsx`, `Sidebar.logic.ts`,
+`sidebar/*`, `threadActionMenu.logic.ts` and the `client-runtime` sidebar state, not from memory.
+
+- **Server-side thread state.** T3 stores pins, snoozes, settled overrides, visits and manual
+  order on the server. `Session.Info` in this repo exposes none of those fields, so the rail keeps
+  them client-local. Settle maps to the native, global archive state instead of a sidebar-only
+  override; archive is therefore visible in every OpenCode client.
+- **Configurable snooze presets.** T3 reads the preset list from server settings. OpenCode has no
+  per-server snooze settings, so the rail uses T3's default set (1 hour, 3 hours, this evening,
+  tomorrow, next week, indefinitely) plus a custom duration or date and time.
+- **Thread-message search.** OpenCode has an internal session search but no public HTTP endpoint.
+  The rail searches titles (including settled sessions) and pages those results. Adding content
+  search would require protocol, server and generated-client work.
+- **Cross-section drag.** Dragging reorders within Pinned and manual Active. Pin, settle, snooze
+  and wake move rows between sections through the row actions and menus. T3 also drops a row onto
+  another section by pointer; that drop target is not implemented separately from the actions.
+- **Inline rename and hover previews.** Rename opens the shared dialog (F2 or the menu) instead of
+  T3's contenteditable title. Hover previews, file drops and pointer sweeps/range selection are
+  not part of the OpenCode row.
+- **Project scope, folders and project pinning.** The rail lists every visible server and project.
+  T3's project scope picker, collapsible project folders and project pinning are the opt-in Labs
+  "Boring sidebar" layout; OpenCode already scopes the server list per window and Home per project.
+  They are not reproduced as a second navigation model.
+- **Draft threads, guest sharing, connecting/reconnecting/offline row states, Plan Ready, usage
+  limit, turn-into-project, PR/branch/model badges, previews and terminal splits.** OpenCode has
+  no corresponding session field: it has one home composer, no guest links, app-wide connection
+  state, no durable actionable-plan flag, provider limits on the open session rather than a row
+  status, and no PR/branch object on a session.
+- **Auto-settle and a separate Archive action.** There is one OpenCode archive state; a distinct
+  sidebar-only settle or automatic settling would need new server semantics.
+- **Copy-thread, branch copy and find-in-thread.** Sessions are not branches, so branch copy is
+  inapplicable; the rail copies the path, ID, title and project ID. Find-in-thread belongs to the
+  session screen and is not duplicated in the rail.
+- **Delete undo.** Deleting clears the transcript and the API has no restore endpoint. Pin, snooze,
+  wake, settle and un-settle are reversible.
+
+### Tests
+
+```bash
+bun run --cwd packages/app typecheck
+bun run --cwd packages/app test:unit -- src/shell/titlebar/t3-sidebar/model.test.ts
+(cd packages/app && PLAYWRIGHT_PORT=4310 bun run test:e2e:built -- e2e/regression/t3-sidebar.spec.ts)
+```
+
+The e2e spec mounts the real app on the Windows desktop fixture, mocks the server, and checks the
+permanent rail's sections, statuses, search, pin persistence, snooze/wake, settle/un-settle, and
+pinned drag reordering.
+
+## Session sidebar in the terminal TUI
 
 Open the session sidebar with `<leader>l` (the existing "Switch session" command). It is a modal
 surface because the OpenCode TUI is a single-pane terminal app, not a desktop shell with a
@@ -282,13 +406,21 @@ Adapted or not applicable (with reasons):
 
 ```bash
 bun install
+bun run --cwd packages/app typecheck
 bun run --cwd packages/tui typecheck
 bun run --cwd packages/cli typecheck
+(cd packages/app && bun test --conditions=browser --isolate --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts src/shell/titlebar/t3-sidebar/model.test.ts)
+(cd packages/app && PLAYWRIGHT_PORT=4310 bun run test:e2e:built -- e2e/regression/t3-sidebar.spec.ts)
 (cd packages/tui && bun test test/session-sidebar.test.ts test/cli/tui/dialog-session-list.test.tsx test/cli/tui/dialog-session-list-actions.test.tsx)
 (cd packages/cli && bun test test/updater-install.test.ts test/install-script.test.ts test/mopencode-workflows.test.ts)
 ```
 
-The sidebar model lives in `packages/tui/src/session-sidebar.ts` with tests in
+The desktop rail lives in `packages/app/src/shell/titlebar/t3-sidebar/` (`view.tsx`, `model.ts`,
+`source.ts`, `state.ts`, `status.ts`); `packages/app/src/shell/titlebar/titlebar.tsx` mounts it
+when `sidebarOrganize === "sessions"`, and `packages/app/src/settings/model.tsx` supplies the
+default and the legacy `list` mapping.
+
+The TUI sidebar model lives in `packages/tui/src/session-sidebar.ts` with tests in
 `packages/tui/test/session-sidebar.test.ts`; the dialog is
 `packages/tui/src/component/dialog-session-list.tsx`, the snooze picker is
 `packages/tui/src/component/dialog-session-snooze.tsx`, and state lives in
