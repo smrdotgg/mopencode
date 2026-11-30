@@ -95,9 +95,11 @@ test("fork validation falls back from unavailable Blacksmith runners", () => {
       expect(line).toContain("github.repository == 'smrdotgg/mopencode'")
     }
   }
-  expect(read("check.yml")).toContain("'ubuntu-latest'")
+  expect(read("check.yml")).toContain("'ubuntu-24.04'")
   expect(read("check-test.yml")).toContain("'windows-latest'")
   expect(read("check-test.yml")).not.toContain("host: blacksmith-")
+  expect(read("mopencode-release.yml")).not.toContain("runs-on: ubuntu-latest")
+  expect(read("mopencode-release.yml")).toContain("runs-on: ubuntu-24.04")
 })
 
 test("reusable validation workflows do not share the caller's concurrency group", () => {

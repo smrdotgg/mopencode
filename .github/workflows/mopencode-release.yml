@@ -35,7 +35,7 @@ permissions:
 jobs:
   plan:
     if: github.repository == 'smrdotgg/mopencode'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
       skip: ${{ steps.release.outputs.skip }}
@@ -207,7 +207,7 @@ jobs:
     needs: [plan, verify-check, verify-test]
     # A failed or skipped validation must never reach the build or publish steps.
     if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.verify-check.result == 'success' && needs.verify-test.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
