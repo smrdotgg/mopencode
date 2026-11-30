@@ -25,6 +25,8 @@ import { showToast } from "@/shell/notifications/toast"
 import { tabHref, tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
 import {
   addPin,
+  addPinFirst,
+  dedupePins,
   recentSessionEndpoints,
   recentSessionKey,
   removePin,
@@ -86,6 +88,13 @@ export function createSessionPins() {
 
       unpin(server, sessionID)
     },
+    /** T3's pin: a new pin goes on top of the pinned block. */
+    pinTop: (server: string, sessionID: string) => {
+      if (identities().has(identity(server, sessionID))) return
+      setState("pins", (pins) => addPinFirst(pins, recentSessionKey(server, sessionID)))
+    },
+    /** Restores a captured pin order for undo. */
+    restore: (keys: readonly string[]) => setState("pins", dedupePins(keys)),
     reorder: (visible: readonly string[], next: readonly string[]) =>
       setState("pins", reorderPins(state.pins, visible, next)),
   }

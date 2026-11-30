@@ -1,0 +1,40 @@
+/* T3 keeps row actions and the relative timestamp in the same trailing slot. Tailwind did not emit the named
+   group-hover/focus-within pointer-events variants used here, so the swap lives in CSS with the same result. */
+[data-t3-row] [data-t3-actions] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-t3-row]:hover [data-t3-actions],
+[data-t3-row]:focus-within [data-t3-actions] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+[data-t3-row]:hover [data-t3-status],
+[data-t3-row]:focus-within [data-t3-status] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* A Woke dismiss button must stay clickable while the pointer is on its row. */
+[data-t3-row][data-woke] [data-t3-status] {
+  z-index: 20;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  [data-t3-row] [data-t3-actions] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  [data-t3-row] [data-t3-status] {
+    opacity: 0;
+  }
+
+  [data-t3-row][data-woke] [data-t3-status] {
+    opacity: 1;
+  }
+}

@@ -3,6 +3,7 @@ import type { OpenCodeEvent, SessionInfo } from "@opencode/client/promise"
 import { resolveServerList, ServerConnection } from "@/runtime/server/registry"
 import {
   addPin,
+  addPinFirst,
   dedupePins,
   INITIAL_RECENT_PAGE_STATE,
   RECENT_PAGE_TIMEOUT_MS,
@@ -84,6 +85,13 @@ test("pinning appends once and unpinning keeps the other order", () => {
   expect(addPin(pins, "a")).toEqual(["a", "b"])
   expect(removePin(pins, "a", new Map())).toEqual(["b"])
   expect(removePin(pins, "missing", new Map())).toEqual(["a", "b"])
+})
+
+test("a T3 pin goes on top without duplicating an existing pin", () => {
+  const pins = addPinFirst(addPinFirst([], "b"), "a")
+
+  expect(pins).toEqual(["a", "b"])
+  expect(addPinFirst(pins, "a")).toEqual(["a", "b"])
 })
 
 test("dedupe keeps the first occurrence and drops keys without a session", () => {

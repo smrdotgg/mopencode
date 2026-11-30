@@ -47,6 +47,11 @@ export function addPin(pins: readonly string[], key: string) {
   return pins.includes(key) ? [...pins] : [...pins, key]
 }
 
+/** T3 pins a new row on top of the pinned block. */
+export function addPinFirst(pins: readonly string[], key: string) {
+  return pins.includes(key) ? [...pins] : [key, ...pins]
+}
+
 export function removePin(pins: readonly string[], key: string, endpoints: ReadonlyMap<string, string>) {
   const target = splitRecentSessionKey(key)
 
