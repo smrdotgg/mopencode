@@ -92,8 +92,8 @@ permanent navigation rail. Inside it:
 - **Active** — T3's two Active modes. With the Working section on (default), Active is ordered by
   the latest return, so a session that finishes, fails or asks for input returns to the top. With
   the Working section off (`ctrl+shift+w`, persisted), Active keeps a manual order: `alt+up` and
-  `alt+down` move the selected row, new and reopened sessions sort above the saved order, and the
-  fractional order keys survive restarts.
+  `alt+down` move the selected row, new and reopened sessions sort above the saved order using
+  `max(created, unsettledAt)`, and the fractional order keys survive restarts.
 - **Working** — sessions whose own or child status is `running`, with a spinner and a collapsed
   shelf header/count. A stopped run stays in Working for T3's two-second exit grace, then returns
   to the top of Active. The route session stays visible while the shelf is collapsed. Empty
@@ -103,8 +103,9 @@ permanent navigation rail. Inside it:
   `ctrl+shift+l` wakes immediately. A new question, approval, failure or user message wakes a
   snoozed session early; a scheduled wake shows `~` until the session is visited.
 - **Settled** — archived sessions, ordered by archive time. `ctrl+o` settles (archives) and clears
-  any pin, snooze or manual Active placement; `ctrl+shift+o` un-settles. Settling is disabled while
-  a session is working. Every open session is loaded across `session.list` pages, while Settled
+  any pin, snooze or manual Active placement; `ctrl+shift+o` un-settles without consuming an unseen
+  Done badge and anchors the row in Active at the un-settle time. Settling is disabled while a
+  session is working. Every open session is loaded across `session.list` pages, while Settled
   pages in 100-row steps: the header shows `+` when more exist and `ctrl+shift+m` or the
   "Show more settled sessions" row loads the next page.
 - **Search** — title search covers settled sessions too, and search result pages grow in 50-row
@@ -132,8 +133,9 @@ so a run you watch never leaves a Done marker. `ctrl+shift+u` marks a completed 
 keeps that marker even when another client later advances the server's viewed watermark. Shelf
 headers collapse/expand with `enter` on the shelf row or `ctrl+shift+g`.
 
-Snoozes, forced-unread markers, visits, completions, failures, pin order, manual Active order,
-Working-section preference and shelf state live in the TUI's existing `session.json` under
+Snoozes, forced-unread markers, visits, completions, failures, pin order, un-settle anchors,
+manual Active order, Working-section preference and shelf state live in the TUI's existing
+`session.json` under
 OpenCode's state directory, so normal OpenCode data and configuration are untouched. The file
 format is backward compatible with the 1.18.11 fork: missing fields default on or empty, and
 `pinned` still loads alone.
@@ -150,7 +152,8 @@ Ported and re-verified against the 2.4.3 data layer:
   order with Working off), Working (send order), Snoozed (soonest wake first), Settled (newest
   settle first);
 - T3's Working exit grace and recent-return ordering;
-- T3's fractional Active order keys, new/reopened placement, and restart persistence;
+- T3's fractional Active order keys, `max(created, unsettledAt)` anchors, new/reopened placement,
+  preserved unseen Done on un-settle, and restart persistence;
 - shelf headers with counts and `+` paging hints, collapsed by default, route session kept visible;
 - status priority: approval, input, failed, working, woke, done;
 - native `outcome`/`idle`/`viewed` completion and failure markers, unseen-completion clearing while
@@ -185,6 +188,10 @@ Adapted or not applicable (with reasons):
 - **Draft threads** — OpenCode has one home composer, not session-shaped drafts.
 - **Guest sharing / request status / connecting, reconnecting, offline statuses** — the TUI has no
   guest links or per-session environment connections; connection state is app-wide.
+- **Plan Ready / actionable proposed plan** — OpenCode's `SessionInfo` carries no actionable-plan
+  signal, so the TUI cannot distinguish a review-ready plan from ordinary working output. T3's
+  Plan Ready status, Working-shelf exemption and plan action are therefore not representable
+  without new protocol state.
 - **Usage-limit "limited" status** — OpenCode surfaces provider limits as retry/upsell UI on the
   open session rather than a durable sidebar status.
 - **Auto-settle** — T3 settle is a sidebar-only, reversible state. OpenCode archive is a global
