@@ -1,11 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import {
-  archiveFailed,
-  archiveObserved,
-  archiveSucceeded,
-  createArchiveState,
-  requestArchive,
-} from "./archive-state"
+import { archiveFailed, archiveObserved, archiveSucceeded, createArchiveState, requestArchive } from "./archive-state"
 import type { T3Arrangement } from "./arrangement"
 
 const before: T3Arrangement = {
@@ -50,6 +44,20 @@ describe("T3 archive coordination", () => {
     // The server stayed archived. The rail must stay Settled with the arrangement the settle produced, not go Active.
     expect(undone.state.confirmed).toBe(true)
     expect(undone.effects).toEqual([{ type: "reconcile", archived: true, arrangement: after }])
+  })
+
+  test("a stale reconcile from an older settle cannot override a later successful Undo", () => {
+    const settle = requestArchive(createArchiveState(false), true, before, after)
+    const undo = requestArchive(settle.state, false, after, before)
+    // The server accepts the Undo while the failed settle's reconcile GET is still in flight.
+    const undid = archiveSucceeded(undo.state, undo.operation.id)
+    // That GET answers from the pre-Undo snapshot: archived. It must not flip the row back to Settled.
+    const stale = archiveFailed(undid.state, settle.operation.id, true)
+
+    expect(stale.effects).toEqual([])
+    expect(stale.state.pending).toEqual([])
+    expect(stale.state.settled).toBe(undo.operation.id)
+    expect(stale.state.confirmed).toBe(true)
   })
 
   test("a failed settle restores the complete pre-settle arrangement", () => {
