@@ -2,7 +2,14 @@ import { createStore, produce } from "solid-js/store"
 import { dedupeWith } from "effect/Array"
 import { createSimpleContext } from "./helper"
 import { batch, createEffect, createMemo, on, onCleanup } from "solid-js"
-import { DEFAULT_SHELVES, type SessionSidebarMeta, type SessionSidebarShelves } from "../session-sidebar"
+import {
+  DEFAULT_SHELVES,
+  observeSessionWorking,
+  type SessionSidebarMeta,
+  type SessionSidebarShelves,
+  type SessionWorkingObservation,
+  type SessionWorkingState,
+} from "../session-sidebar"
 import { useEvent } from "./event"
 import path from "path"
 import { useTuiPaths } from "./runtime"
@@ -625,6 +632,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         visited: Record<string, number>
         completed: Record<string, number>
         failed: Record<string, number>
+        unsettled: Record<string, number>
         unread: Record<string, boolean>
         activeOrder: Record<string, string>
         workingShelf: boolean
@@ -636,12 +644,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         visited: {},
         completed: {},
         failed: {},
+        unsettled: {},
         unread: {},
         activeOrder: {},
         workingShelf: true,
         shelves: { ...DEFAULT_SHELVES },
       })
 
+      const workingStates = new Map<string, SessionWorkingState>()
       const filePath = path.join(paths.state, "session.json")
       const state = {
         pending: false,
@@ -667,6 +677,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           visited: sessionStore.visited,
           completed: sessionStore.completed,
           failed: sessionStore.failed,
+          unsettled: sessionStore.unsettled,
           unread: sessionStore.unread,
           activeOrder: sessionStore.activeOrder,
           workingShelf: sessionStore.workingShelf,
@@ -735,6 +746,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           setSessionStore("visited", numbers(data.visited))
           setSessionStore("completed", numbers(data.completed))
           setSessionStore("failed", numbers(data.failed))
+          setSessionStore("unsettled", numbers(data.unsettled))
           setSessionStore("unread", booleans(data.unread))
           setSessionStore("activeOrder", strings(data.activeOrder))
           if (typeof data.workingShelf === "boolean") setSessionStore("workingShelf", data.workingShelf)
@@ -762,6 +774,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       })
 
       function prune(sessionID: string) {
+        workingStates.delete(sessionID)
         batch(() => {
           if (sessionStore.pinned.includes(sessionID)) {
             setSessionStore(
@@ -783,6 +796,10 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           )
           setSessionStore(
             "failed",
+            produce((draft) => delete draft[sessionID]),
+          )
+          setSessionStore(
+            "unsettled",
             produce((draft) => delete draft[sessionID]),
           )
           setSessionStore(
@@ -824,6 +841,20 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
       event.on("session.deleted", (evt) => {
         prune(evt.data.sessionID)
+      })
+
+      // A new run supersedes the previous run's failure, so a retrying session
+      // reads as Working instead of carrying a stale Failed marker.
+      event.on("session.execution.started", (evt) => {
+        const sessionID = evt.data.sessionID
+        if (sessionStore.failed[sessionID] === undefined) return
+        batch(() => {
+          setSessionStore(
+            "failed",
+            produce((draft) => delete draft[sessionID]),
+          )
+          save()
+        })
       })
 
       event.on("session.execution.succeeded", (evt) => {
@@ -902,6 +933,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             visitedAt: sessionStore.visited[sessionID],
             completedAt: sessionStore.completed[sessionID],
             failedAt: sessionStore.failed[sessionID],
+            unsettledAt: sessionStore.unsettled[sessionID],
             activeOrderKey: sessionStore.activeOrder[sessionID],
           }
         },
@@ -928,6 +960,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             snoozed: snoozed
               ? { ...snoozed, questions: snoozed.questions ? [...snoozed.questions] : undefined }
               : undefined,
+            unsettledAt: sessionStore.unsettled[sessionID],
             activeOrderKey: sessionStore.activeOrder[sessionID],
           }
         },
@@ -936,6 +969,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           snapshot: {
             pinnedIndex?: number
             snoozed?: Snooze
+            unsettledAt?: number
             activeOrderKey?: string
           },
         ) {
@@ -948,6 +982,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             else
               setSessionStore(
                 "snoozed",
+                produce((draft) => delete draft[sessionID]),
+              )
+            if (snapshot.unsettledAt !== undefined) setSessionStore("unsettled", sessionID, snapshot.unsettledAt)
+            else
+              setSessionStore(
+                "unsettled",
                 produce((draft) => delete draft[sessionID]),
               )
             if (snapshot.activeOrderKey !== undefined)
@@ -978,11 +1018,37 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
               produce((draft) => delete draft[sessionID]),
             )
             setSessionStore(
+              "unsettled",
+              produce((draft) => delete draft[sessionID]),
+            )
+            setSessionStore(
               "activeOrder",
               produce((draft) => delete draft[sessionID]),
             )
             save()
           })
+        },
+        /** An un-settled row keeps its seen state and gets T3's Active anchor. */
+        unsettle(sessionID: string) {
+          batch(() => {
+            setSessionStore("unsettled", sessionID, Date.now())
+            setSessionStore(
+              "snoozed",
+              produce((draft) => delete draft[sessionID]),
+            )
+            save()
+          })
+        },
+        observeWorking(input: { observations: readonly SessionWorkingObservation[]; now: number; graceMs?: number }) {
+          const observed = observeSessionWorking({
+            previous: workingStates,
+            observations: input.observations,
+            now: input.now,
+            graceMs: input.graceMs,
+          })
+          workingStates.clear()
+          observed.states.forEach((state, id) => workingStates.set(id, state))
+          return observed
         },
         async flush() {
           while (state.saving) {

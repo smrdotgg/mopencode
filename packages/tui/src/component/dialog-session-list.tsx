@@ -28,7 +28,6 @@ import { useLocation } from "../context/location"
 import {
   SESSION_WORKING_EXIT_GRACE_MS,
   moveActiveSessionOrder,
-  observeSessionWorking,
   partitionSessionSidebar,
   relativeTime,
   hasUnseenFailure,
@@ -42,7 +41,6 @@ import {
   type SessionSidebarRow,
   type SessionSidebarSections,
   type SessionSidebarStatus,
-  type SessionWorkingState,
 } from "../session-sidebar"
 
 export function DialogSessionList(props: { workingExitGraceMs?: number } = {}) {
@@ -301,7 +299,6 @@ export function DialogSessionList(props: { workingExitGraceMs?: number } = {}) {
     )
   })
 
-  let workingStates = new Map<string, SessionWorkingState>()
   const pinnedSet = createMemo(() => new Set(local.session.pinned()))
   const workingObservation = createMemo(() => {
     const at = now()
@@ -323,14 +320,11 @@ export function DialogSessionList(props: { workingExitGraceMs?: number } = {}) {
         },
       ]
     })
-    const observed = observeSessionWorking({
-      previous: workingStates,
+    return local.session.observeWorking({
       observations,
       now: at,
       graceMs: props.workingExitGraceMs ?? SESSION_WORKING_EXIT_GRACE_MS,
     })
-    workingStates = observed.states
-    return observed
   })
   createEffect(() => {
     const deadline = workingObservation().nextDeadline
@@ -644,7 +638,7 @@ export function DialogSessionList(props: { workingExitGraceMs?: number } = {}) {
       return
     }
     if (archived) local.session.settle(sessionID)
-    else local.session.wake(sessionID)
+    else local.session.unsettle(sessionID)
     await refreshLists()
     if (!announce || !archived) return
     offerUndo("Settled session", async () => {
@@ -776,7 +770,7 @@ export function DialogSessionList(props: { workingExitGraceMs?: number } = {}) {
               },
             },
           ]),
-      ...(meta.completedAt !== undefined && !working && !settled
+      ...(meta.completedAt !== undefined && !working
         ? [
             {
               command: "session.mark_unread",

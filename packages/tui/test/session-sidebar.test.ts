@@ -272,6 +272,38 @@ describe("active order", () => {
     expect(active.map((row) => row.session.id)).toEqual(["new", "middle", "old"])
   })
 
+  test("an unsettled old session gets its Active anchor from the unsettle time", () => {
+    const active = partitionSessionSidebar({
+      sessions: [
+        session("new", { created: NOW - 24 * HOUR }),
+        session("reopened", { created: NOW - 30 * 24 * HOUR }),
+        session("old", { created: NOW - 60 * 24 * HOUR }),
+      ],
+      meta: (item) => (item.id === "reopened" ? { unsettledAt: NOW - 1000 } : {}),
+      activity: () => ({ status: "idle" }),
+      pinned: [],
+      now: NOW,
+      workingShelf: false,
+    }).active
+    expect(active.map((row) => row.session.id)).toEqual(["reopened", "new", "old"])
+  })
+
+  test("a reopened session stays above the saved-order tier", () => {
+    const active = partitionSessionSidebar({
+      sessions: [
+        session("reopened", { created: NOW - 30 * 24 * HOUR }),
+        session("arranged", { created: NOW - 60 * 24 * HOUR }),
+      ],
+      meta: (item) =>
+        item.id === "reopened" ? { unsettledAt: NOW - 1000 } : { activeOrderKey: activeOrderKeyBetween(null, null)! },
+      activity: () => ({ status: "idle" }),
+      pinned: [],
+      now: NOW,
+      workingShelf: false,
+    }).active
+    expect(active.map((row) => row.session.id)).toEqual(["reopened", "arranged"])
+  })
+
   test("turning the Working section off returns working rows to ordered Active", () => {
     const sessions = [session("a", { created: NOW - 1000 }), session("b", { created: NOW - 2000 })]
     const enabled = partitionSessionSidebar({

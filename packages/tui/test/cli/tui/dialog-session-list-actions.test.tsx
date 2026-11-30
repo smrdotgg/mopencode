@@ -89,6 +89,8 @@ async function renderSessionList(
   let local!: ReturnType<typeof useLocal>
   let theme!: ReturnType<typeof useTheme>
   let data!: ReturnType<typeof useData>
+  let openList!: () => void
+  let closeList!: () => void
   const copied: string[] = []
 
   function Probe() {
@@ -97,7 +99,10 @@ async function renderSessionList(
     local = useLocal()
     theme = useTheme()
     data = useData()
-    onMount(() => dialog.replace(() => <DialogSessionList workingExitGraceMs={options.workingExitGraceMs} />))
+    const show = () => dialog.replace(() => <DialogSessionList workingExitGraceMs={options.workingExitGraceMs} />)
+    openList = show
+    closeList = () => dialog.clear()
+    onMount(show)
     return null
   }
 
@@ -171,6 +176,12 @@ async function renderSessionList(
     },
     get data() {
       return data
+    },
+    openDialog() {
+      openList()
+    },
+    closeDialog() {
+      closeList()
     },
     get copied() {
       return copied
@@ -546,4 +557,67 @@ test("the copy action offers the session path and ID", async () => {
   await waitFor(() => setup.copied.length === 1)
   expect(setup.copied[0]).toBe(directory)
   expect(await setup.app.waitForFrame((frame) => frame.includes("Session A"))).not.toContain("Copy session")
+})
+
+test("Working grace and return ordering survive closing and reopening the dialog", async () => {
+  const now = Date.now()
+  await using setup = await renderSessionList(
+    [session("ses_A", "Worker A", now - 5000), session("ses_B", "Recent B", now)],
+    (url) => {
+      if (url.pathname === "/api/session/active") return json({ data: { ses_A: {} } })
+      return undefined
+    },
+    { workingExitGraceMs: 1500 },
+  )
+  await setup.app.waitForFrame((frame) => frame.includes("Working · 1"))
+  setup.data.session.setStatus("ses_A", "idle")
+  await setup.app.waitForFrame((frame) => frame.includes("Working · 1"))
+
+  setup.closeDialog()
+  await setup.app.waitForFrame((frame) => !frame.includes("Working · 1"))
+  setup.openDialog()
+  await setup.app.waitForFrame((frame) => frame.includes("Working · 1"))
+
+  const returned = await setup.app.waitForFrame((frame) => frame.includes("Active · 2"), {
+    maxPasses: 150,
+  })
+  expect(lineIndex(returned, "Worker A")).toBeLessThan(lineIndex(returned, "Recent B"))
+})
+
+test("a settled row can be marked unread without leaving Settled", async () => {
+  const now = Date.now()
+  const settled = session("ses_settled", "Settled session", now, now - 1000, {
+    idle: now - 500,
+    viewed: now - 2000,
+    outcome: "succeeded",
+  })
+  await using setup = await renderSessionList([settled])
+  await setup.app.waitForFrame((frame) => frame.includes("Settled · 1"))
+  setup.local.session.toggleShelf("settled")
+  await setup.app.waitForFrame((frame) => frame.includes("Settled session") && frame.includes("unread"))
+  setup.app.mockInput.pressKey("u", { ctrl: true, shift: true })
+  await setup.app.waitForFrame(() => setup.local.session.isForcedUnread("ses_settled"))
+  const frame = await setup.app.waitForFrame((frame) => frame.includes("●"))
+  expect(frame).toContain("Settled · 1")
+})
+
+test("un-settling preserves an unseen Done badge and anchors Active order", async () => {
+  const now = Date.now()
+  const settled = session("ses_settled", "Settled session", now, now - 1000, {
+    idle: now - 500,
+    viewed: now - 2000,
+    outcome: "succeeded",
+  })
+  await using setup = await renderSessionList([settled], async (url, request) => {
+    if (url.pathname !== "/api/session/ses_settled" || request.method !== "PATCH") return undefined
+    settled.time = { ...settled.time, archived: undefined }
+    return new Response(null, { status: 204 })
+  })
+  await setup.app.waitForFrame((frame) => frame.includes("Settled · 1"))
+  setup.local.session.toggleShelf("settled")
+  await setup.app.waitForFrame((frame) => frame.includes("Settled session") && frame.includes("unsettle"))
+  setup.app.mockInput.pressKey("o", { ctrl: true, shift: true })
+  const frame = await setup.app.waitForFrame((frame) => frame.includes("Active · 1") && frame.includes("●"))
+  expect(setup.local.session.meta("ses_settled").unsettledAt).toBeGreaterThan(0)
+  expect(frame).not.toContain("Settled · 1")
 })

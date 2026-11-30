@@ -19,7 +19,9 @@ export type SessionSidebarMeta = {
   visitedAt?: number
   completedAt?: number
   failedAt?: number
-  /** Manual Active order, using T3's fractional order keys. Empty means the implied create-time order. */
+  /** When the session was last un-settled; anchors its implied Active order like T3. */
+  unsettledAt?: number
+  /** Manual Active order, using T3's fractional order keys. Empty means the implied anchor order. */
   activeOrderKey?: string
 }
 
@@ -198,9 +200,9 @@ export function activeOrderKeyBetween(before: string | null, after: string | nul
   return orderKeyMidpoint(lower, upper)
 }
 
-/** T3's implied Active key: newest created sessions first, in a tier ahead of arranged keys. */
-export function impliedActiveOrderKey(created: number) {
-  let value = IMPLIED_KEY_MAX_MS - Math.min(Math.max(created, 0), IMPLIED_KEY_MAX_MS)
+/** T3's implied Active key: newest anchors first, in a tier ahead of arranged keys. */
+export function impliedActiveOrderKey(anchor: number) {
+  let value = IMPLIED_KEY_MAX_MS - Math.min(Math.max(anchor, 0), IMPLIED_KEY_MAX_MS)
   let digits = ""
   for (let index = 0; index < IMPLIED_KEY_WIDTH; index += 1) {
     digits = ORDER_DIGITS.charAt(value % 26) + digits
@@ -210,7 +212,7 @@ export function impliedActiveOrderKey(created: number) {
 }
 
 export function sessionActiveOrderKey(row: Pick<SessionSidebarRow, "session" | "meta">) {
-  return row.meta.activeOrderKey || impliedActiveOrderKey(row.session.time.created)
+  return row.meta.activeOrderKey || impliedActiveOrderKey(Math.max(row.session.time.created, row.meta.unsettledAt ?? 0))
 }
 
 /** T3's Active order: unarranged and reopened sessions first, then the saved manual order. */
