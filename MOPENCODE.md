@@ -129,7 +129,9 @@ runs daily (and on demand):
 
 - fetches `anomalyco/opencode@dev` and records its commit and version in the pull request;
 - merges it into an `upstream-sync` branch;
-- runs typechecks for `packages/tui` and `packages/cli` plus the sidebar and updater tests;
+- runs typechecks for `packages/tui` and `packages/cli` plus the TUI sidebar and updater tests.
+  The web/desktop app rail is covered by `bun run check` and its e2e suite, but those are not part
+  of the daily sync gate yet;
 - opens or updates a pull request into `dev`, and merges it with a **merge commit** only when the
   merge and validation are clean. It first attempts an immediate merge; if branch protection
   requires auto-merge it waits for the result. The merge commit keeps upstream history as an
