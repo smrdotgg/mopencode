@@ -201,6 +201,27 @@ New session actions are unchanged; the T3 list replaces only the session content
   order. Both are undoable.
 - **Drafts** — open composer drafts stay reachable above the session sections with their discard
   action.
+- **Drag and drop** — Pinned and manual Active reorder by pointer with the same fractional order
+  keys as the menus. A drop onto Pinned pins (and wakes or un-settles first when needed), a drop
+  onto Settled archives, and a drop onto Active unpins, wakes or un-settles. The zero-height
+  boundaries above Pinned and Active and the Settled header are drop targets, so a row can move
+  between sections without opening its menu.
+- **Multi-select and sweeps** — Ctrl/Cmd-click adds or removes a row and starts from the open row;
+  Shift-click or Shift-pointer-sweep adds a visible range; a row action press-and-drag such as
+  Settle, Un-settle or Wake applies that action across the same-section range. The selection bar
+  bulk-pins, unpins, settles, un-settles, snoozes, wakes, marks read and undoes the whole batch.
+  A plain click still navigates and clears the selection.
+- **Project scope** — the permanent header picks one or more projects from the real server project
+  list. A row menu filters to that row's project or shows all projects. A single-project scope is
+  also sent to `session.list` as `project`, so a project whose sessions are older than the loaded
+  page still appears; multi-project scopes filter the loaded pages locally.
+- **Row content and previews** — rows show the project icon and name, the session title, the
+  provider/model reference, the remote environment label when more than one server is visible, and
+  the native status/time slot. A 500 ms hover preview adds the project, Location branch, environment
+  and model, last activity and directory. Double-click renames through the shared dialog.
+- **File drops** — dropping files on a row opens that session, writes the files through the native
+  upload API and places them in that session's composer, so the drop uses the same attachment path
+  as the composer rather than a separate drop store.
 - **Status** — approval, input, working, failed, done (green completion dot), woke and ready. The
   rail reads native `session.status`, session family activity, permissions/forms,
   `time.idle`, `time.viewed`, `outcome` and the notification store. Opening a row advances the
@@ -238,21 +259,26 @@ The port was checked against T3's `apps/web/src/components/Sidebar.tsx`, `Sideba
 - **Thread-message search.** OpenCode has an internal session search but no public HTTP endpoint.
   The rail searches titles (including settled sessions) and pages those results. Adding content
   search would require protocol, server and generated-client work.
-- **Cross-section drag.** Dragging reorders within Pinned and manual Active. Pin, settle, snooze
-  and wake move rows between sections through the row actions and menus. T3 also drops a row onto
-  another section by pointer; that drop target is not implemented separately from the actions.
-- **Inline rename and hover previews.** Rename opens the shared dialog (F2 or the menu) instead of
-  T3's contenteditable title. Hover previews, file drops and pointer sweeps/range selection are
-  not part of the OpenCode row.
-- **Project scope, folders and project pinning.** The rail lists every visible server and project.
-  T3's project scope picker, collapsible project folders and project pinning are the opt-in Labs
-  "Boring sidebar" layout; OpenCode already scopes the server list per window and Home per project.
-  They are not reproduced as a second navigation model.
+- **Inline rename and hover previews.** Rename opens the shared dialog (F2, double-click or the
+  menu) instead of T3's contenteditable title. The hover preview is a lightweight overlay built
+  from real session, project and Location data; T3's host-pressure, terminal-status and per-row
+  runtime-error lines have no corresponding OpenCode session fields.
+- **Cross-section drag and pointer sweeps.** Pinned/manual Active reorder by pointer, Pinned,
+  Settled and Active accept cross-section drops, and row action buttons sweep a same-section range.
+  T3 also drags a multi-selection as one unit and projects an optimistic server placement while the
+  request is in flight; this rail keeps the per-row move and the native archive response because
+  OpenCode has no batch placement endpoint.
+- **Project scope, folders and project pinning.** The permanent header filters by real project IDs,
+  a row can filter to its own project, and a single-project scope is passed to `session.list` as
+  `project`. Multi-project scope filters the loaded pages locally because that query accepts one
+  project ID. T3's collapsible project folders and project pinning remain the opt-in Labs "Boring
+  sidebar" layout; OpenCode already scopes the server list per window and Home per project.
 - **Draft threads, guest sharing, connecting/reconnecting/offline row states, Plan Ready, usage
-  limit, turn-into-project, PR/branch/model badges, previews and terminal splits.** OpenCode has
-  no corresponding session field: it has one home composer, no guest links, app-wide connection
-  state, no durable actionable-plan flag, provider limits on the open session rather than a row
-  status, and no PR/branch object on a session.
+  limit, turn-into-project, PR badges and terminal splits.** OpenCode has no corresponding session
+  field: it has one home composer, no guest links, app-wide connection state, no durable actionable
+  plan flag, provider limits on the open session rather than a row status, and no PR object on a
+  session. The row does show the real project, environment, Location branch in the preview, and
+  provider/model reference; it does not invent T3's PR, provider-specific or host-pressure badges.
 - **Auto-settle and a separate Archive action.** There is one OpenCode archive state; a distinct
   sidebar-only settle or automatic settling would need new server semantics.
 - **Copy-thread and branch copy.** Sessions are not branches, so branch copy is inapplicable; the
@@ -272,8 +298,10 @@ bun run --cwd packages/app test:unit -- src/shell/titlebar/t3-sidebar/model.test
 
 The e2e spec mounts the real app on the Windows desktop fixture, mocks the server, and checks the
 permanent rail's default layout, sections, statuses, search, paging refresh, pin persistence,
-snooze/wake, settle/un-settle and Undo, approval snooze refusal, native row actions, and pinned drag
-reordering.
+snooze/wake, settle/un-settle and Undo, the stale-reconcile archive race, approval snooze refusal,
+native row actions, manual Active and pinned drag ordering, cross-section drops, project query and
+scope persistence, modified-click/Shift selection and pointer/action sweeps, bulk pin/unpin and
+un-archive, file drops, rich row/preview data and double-click rename.
 
 ## Session sidebar in the terminal TUI
 
