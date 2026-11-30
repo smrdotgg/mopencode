@@ -129,9 +129,8 @@ runs daily (and on demand):
 
 - fetches `anomalyco/opencode@dev` and records its commit and version in the pull request;
 - merges it into an `upstream-sync` branch;
-- runs typechecks for `packages/tui` and `packages/cli` plus the TUI sidebar and updater tests.
-  The web/desktop app rail is covered by `bun run check` and its e2e suite, but those are not part
-  of the daily sync gate yet;
+- runs typechecks for `packages/app`, `packages/tui` and `packages/cli`, the web/desktop T3 sidebar
+  model tests, the focused T3 sidebar Playwright suite, and the TUI sidebar and updater tests;
 - opens or updates a pull request into `dev`, and merges it with a **merge commit** only when the
   merge and validation are clean. It first attempts an immediate merge; if branch protection
   requires auto-merge it waits for the result. The merge commit keeps upstream history as an
@@ -170,9 +169,11 @@ XDG_DATA_HOME=/tmp/mopencode-data XDG_CONFIG_HOME=/tmp/mopencode-config \
 # open http://127.0.0.1:4196/
 ```
 
-Use the server password printed on startup for HTTP Basic auth (`opencode:<password>`). The rail
-needs a vertical session layout: Settings → General → Interface → Side (or
-`appearance.tabLayout: "vertical"`). On phones the layout still uses the mobile drawer.
+Use the server password printed on startup for HTTP Basic auth (`opencode:<password>`). Fresh browser
+settings use the vertical session layout, so the rail is the default. A saved
+`appearance.tabLayout: "horizontal"` keeps the Top tab strip, and
+`general.sidebarOrganize: "tabs"` keeps the plain vertical strip. On phones the layout still uses the
+mobile drawer.
 
 ### How it is selected
 
@@ -254,9 +255,10 @@ The port was checked against T3's `apps/web/src/components/Sidebar.tsx`, `Sideba
   status, and no PR/branch object on a session.
 - **Auto-settle and a separate Archive action.** There is one OpenCode archive state; a distinct
   sidebar-only settle or automatic settling would need new server semantics.
-- **Copy-thread, branch copy and find-in-thread.** Sessions are not branches, so branch copy is
-  inapplicable; the rail copies the path, ID, title and project ID. Find-in-thread belongs to the
-  session screen and is not duplicated in the rail.
+- **Copy-thread and branch copy.** Sessions are not branches, so branch copy is inapplicable; the
+  rail copies the path, ID, title and project ID. Find-in-thread stays the session screen's native
+  `session.search` command: the rail navigates to the session and invokes it rather than opening a
+  second search implementation.
 - **Delete undo.** Deleting clears the transcript and the API has no restore endpoint. Pin, snooze,
   wake, settle and un-settle are reversible.
 
@@ -269,8 +271,9 @@ bun run --cwd packages/app test:unit -- src/shell/titlebar/t3-sidebar/model.test
 ```
 
 The e2e spec mounts the real app on the Windows desktop fixture, mocks the server, and checks the
-permanent rail's sections, statuses, search, pin persistence, snooze/wake, settle/un-settle, and
-pinned drag reordering.
+permanent rail's default layout, sections, statuses, search, paging refresh, pin persistence,
+snooze/wake, settle/un-settle and Undo, approval snooze refusal, native row actions, and pinned drag
+reordering.
 
 ## Session sidebar in the terminal TUI
 
