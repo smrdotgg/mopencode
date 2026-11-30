@@ -105,7 +105,7 @@ Releases are built by [`.github/workflows/mopencode-release.yml`](.github/workfl
   `GITHUB_TOKEN`). The sync workflow therefore dispatches the release workflow explicitly with
   the exact merged `dev` SHA; `workflow_dispatch` is exempt from that suppression;
 - every path validates the exact release SHA before publishing: `check` (lint/typecheck) and the
-  `check-test` release gate (unit tests, Linux/Windows builds and browser suites). A failed gate
+  `check-test` release gate (unit tests, Linux/Windows builds, and browser suites on Linux). A failed gate
   skips the build/publish job entirely;
 - the workflow refuses to build an older base or publish if `dev` moved during validation or the
   build, so a release always identifies and matches the integrated head it was cut from;
