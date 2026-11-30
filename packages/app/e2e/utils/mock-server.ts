@@ -110,7 +110,7 @@ export interface MockServerConfig {
   sessionPermissions?: Record<string, unknown[]>
   // Returning true fails the next `/api/permission/request` listing with a 500.
   permissionListFailures?: () => boolean
-  // Returning true fails the next matching session list with a 500, so a test can fail one rail refresh and retry it.
+  // Returning true fails the next matching session list with a 400, so a test can fail one rail refresh and retry it.
   sessionListFailures?: (input: { archived: boolean; cursor?: string; search?: string }) => boolean
   // Without it, permission replies answer 501 MockUnsupported.
   onPermissionReply?: (input: { sessionID: string; permissionID: string; body: unknown }) => void
@@ -1266,7 +1266,7 @@ function mockHandlers(
               search: ctx.query.search,
             })
           ) {
-            return Effect.fail(new MockInternal({ message: "Session list failed" }))
+            return Effect.fail(new MockBadRequest({ message: "Session list failed" }))
           }
 
           const sessions = config.sessions

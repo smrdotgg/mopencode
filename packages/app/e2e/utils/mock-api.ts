@@ -545,6 +545,7 @@ const Group = HttpApiGroup.make("mock")
       params: SessionParams,
       payload: JsonPayload,
       success: NoContent,
+      error: MockBadRequest.pipe(HttpApiSchema.status(400)),
     }),
   )
   .add(
