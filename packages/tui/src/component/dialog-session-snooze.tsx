@@ -14,7 +14,16 @@ export function DialogSessionSnooze(props: { sessionID: string; onDone?: () => v
   const presets = createMemo(() => snoozePresets(Date.now()))
 
   function apply(until: number) {
+    const snapshot = local.session.snapshot(props.sessionID)
     local.session.snooze(props.sessionID, until)
+    toast.show({
+      variant: "info",
+      message: `Snoozed until ${new Date(until).toLocaleString()}`,
+      action: {
+        label: "undo",
+        run: () => local.session.restore(props.sessionID, snapshot),
+      },
+    })
     if (props.onDone) {
       props.onDone()
       return

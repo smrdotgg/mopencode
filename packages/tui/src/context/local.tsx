@@ -625,6 +625,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         visited: Record<string, number>
         completed: Record<string, number>
         failed: Record<string, number>
+        unread: Record<string, boolean>
+        activeOrder: Record<string, string>
+        workingShelf: boolean
         shelves: SessionSidebarShelves
       }>({
         ready: false,
@@ -633,6 +636,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         visited: {},
         completed: {},
         failed: {},
+        unread: {},
+        activeOrder: {},
+        workingShelf: true,
         shelves: { ...DEFAULT_SHELVES },
       })
 
@@ -640,6 +646,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       const state = {
         pending: false,
         disposed: false,
+        saving: undefined as Promise<void> | undefined,
       }
       onCleanup(() => {
         state.disposed = true
@@ -654,20 +661,39 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         state.pending = false
         // Sidebar state is a best-effort local cache. A write racing disposal or a
         // removed state directory must not fail an unrelated render.
-        void writeJsonAtomic(filePath, {
+        const writing = writeJsonAtomic(filePath, {
           pinned: sessionStore.pinned,
           snoozed: sessionStore.snoozed,
           visited: sessionStore.visited,
           completed: sessionStore.completed,
           failed: sessionStore.failed,
+          unread: sessionStore.unread,
+          activeOrder: sessionStore.activeOrder,
+          workingShelf: sessionStore.workingShelf,
           shelves: sessionStore.shelves,
         }).catch(() => {})
+        state.saving = writing
+        return writing
       }
 
       function numbers(input: unknown) {
         if (!input || typeof input !== "object" || Array.isArray(input)) return {}
         return Object.fromEntries(
           Object.entries(input).filter((entry): entry is [string, number] => typeof entry[1] === "number"),
+        )
+      }
+
+      function booleans(input: unknown) {
+        if (!input || typeof input !== "object" || Array.isArray(input)) return {}
+        return Object.fromEntries(
+          Object.entries(input).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"),
+        )
+      }
+
+      function strings(input: unknown) {
+        if (!input || typeof input !== "object" || Array.isArray(input)) return {}
+        return Object.fromEntries(
+          Object.entries(input).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
         )
       }
 
@@ -709,6 +735,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           setSessionStore("visited", numbers(data.visited))
           setSessionStore("completed", numbers(data.completed))
           setSessionStore("failed", numbers(data.failed))
+          setSessionStore("unread", booleans(data.unread))
+          setSessionStore("activeOrder", strings(data.activeOrder))
+          if (typeof data.workingShelf === "boolean") setSessionStore("workingShelf", data.workingShelf)
           if (data.shelves && typeof data.shelves === "object")
             setSessionStore("shelves", {
               working: Boolean((data.shelves as Record<string, unknown>).working),
@@ -756,6 +785,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             "failed",
             produce((draft) => delete draft[sessionID]),
           )
+          setSessionStore(
+            "unread",
+            produce((draft) => delete draft[sessionID]),
+          )
+          setSessionStore(
+            "activeOrder",
+            produce((draft) => delete draft[sessionID]),
+          )
           save()
         })
       }
@@ -766,15 +803,22 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
       function markVisited(sessionID: string, at = Date.now()) {
         batch(() => {
-          if ((sessionStore.visited[sessionID] ?? 0) >= at) return
-          setSessionStore("visited", sessionID, at)
+          const hadUnread = sessionStore.unread[sessionID] === true
+          if (hadUnread)
+            setSessionStore(
+              "unread",
+              produce((draft) => delete draft[sessionID]),
+            )
+          const advanced = (sessionStore.visited[sessionID] ?? 0) < at
+          if (advanced) setSessionStore("visited", sessionID, at)
           // Visiting after the wake time clears the Woke badge and drops the spent snooze.
-          if ((sessionStore.snoozed[sessionID]?.until ?? Number.MAX_SAFE_INTEGER) <= at)
+          const dropSnooze = (sessionStore.snoozed[sessionID]?.until ?? Number.MAX_SAFE_INTEGER) <= at
+          if (dropSnooze)
             setSessionStore(
               "snoozed",
               produce((draft) => delete draft[sessionID]),
             )
-          save()
+          if (hadUnread || advanced || dropSnooze) save()
         })
       }
 
@@ -800,6 +844,22 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         batch(() => {
           setSessionStore("failed", sessionID, Date.now())
           if (isOpen(sessionID)) setSessionStore("visited", sessionID, Date.now())
+          save()
+        })
+      })
+
+      // A new user message from another client wakes a snoozed session early,
+      // matching T3's "new messages" wake alongside approvals and failures.
+      event.on("session.inbox.enqueued", (evt) => {
+        const sessionID = evt.data.sessionID
+        if (evt.data.item.type !== "user") return
+        if (!sessionStore.snoozed[sessionID]) return
+        batch(() => {
+          setSessionStore(
+            "snoozed",
+            produce((draft) => delete draft[sessionID]),
+          )
+          setSessionStore("visited", sessionID, Date.now())
           save()
         })
       })
@@ -842,13 +902,94 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             visitedAt: sessionStore.visited[sessionID],
             completedAt: sessionStore.completed[sessionID],
             failedAt: sessionStore.failed[sessionID],
+            activeOrderKey: sessionStore.activeOrder[sessionID],
           }
         },
         shelves() {
           return sessionStore.shelves
         },
+        workingShelf() {
+          return sessionStore.workingShelf
+        },
+        toggleWorkingShelf() {
+          batch(() => {
+            setSessionStore("workingShelf", !sessionStore.workingShelf)
+            save()
+          })
+        },
         tracked() {
           return Object.keys(sessionStore.snoozed)
+        },
+        snapshot(sessionID: string) {
+          const pinnedIndex = sessionStore.pinned.indexOf(sessionID)
+          const snoozed = sessionStore.snoozed[sessionID]
+          return {
+            pinnedIndex: pinnedIndex === -1 ? undefined : pinnedIndex,
+            snoozed: snoozed
+              ? { ...snoozed, questions: snoozed.questions ? [...snoozed.questions] : undefined }
+              : undefined,
+            activeOrderKey: sessionStore.activeOrder[sessionID],
+          }
+        },
+        restore(
+          sessionID: string,
+          snapshot: {
+            pinnedIndex?: number
+            snoozed?: Snooze
+            activeOrderKey?: string
+          },
+        ) {
+          batch(() => {
+            const pinned = sessionStore.pinned.filter((id) => id !== sessionID)
+            if (snapshot.pinnedIndex !== undefined)
+              pinned.splice(Math.min(snapshot.pinnedIndex, pinned.length), 0, sessionID)
+            setSessionStore("pinned", pinned)
+            if (snapshot.snoozed) setSessionStore("snoozed", sessionID, snapshot.snoozed)
+            else
+              setSessionStore(
+                "snoozed",
+                produce((draft) => delete draft[sessionID]),
+              )
+            if (snapshot.activeOrderKey !== undefined)
+              setSessionStore("activeOrder", sessionID, snapshot.activeOrderKey)
+            else
+              setSessionStore(
+                "activeOrder",
+                produce((draft) => delete draft[sessionID]),
+              )
+            save()
+          })
+        },
+        setActiveOrderKey(sessionID: string, orderKey: string) {
+          batch(() => {
+            setSessionStore("activeOrder", sessionID, orderKey)
+            save()
+          })
+        },
+        /** T3's settle clears Pinned, snoozed and manual Active placement. */
+        settle(sessionID: string) {
+          batch(() => {
+            setSessionStore(
+              "pinned",
+              sessionStore.pinned.filter((id) => id !== sessionID),
+            )
+            setSessionStore(
+              "snoozed",
+              produce((draft) => delete draft[sessionID]),
+            )
+            setSessionStore(
+              "activeOrder",
+              produce((draft) => delete draft[sessionID]),
+            )
+            save()
+          })
+        },
+        async flush() {
+          while (state.saving) {
+            const current = state.saving
+            await current
+            if (state.saving === current) state.saving = undefined
+          }
         },
         toggleShelf(shelf: keyof SessionSidebarShelves) {
           batch(() => {
@@ -857,11 +998,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           })
         },
         markVisited,
-        markUnread(sessionID: string) {
-          const completedAt = sessionStore.completed[sessionID]
+        isForcedUnread(sessionID: string) {
+          return sessionStore.unread[sessionID] === true
+        },
+        markUnread(sessionID: string, completedAt = sessionStore.completed[sessionID]) {
           if (completedAt === undefined) return
           batch(() => {
             setSessionStore("visited", sessionID, completedAt - 1)
+            setSessionStore("unread", sessionID, true)
             save()
           })
         },
@@ -878,6 +1022,10 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
               "snoozed",
               produce((draft) => delete draft[sessionID]),
             )
+            setSessionStore(
+              "unread",
+              produce((draft) => delete draft[sessionID]),
+            )
             setSessionStore("visited", sessionID, Date.now())
             save()
           })
@@ -887,7 +1035,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             const exists = sessionStore.pinned.includes(sessionID)
             const next = exists
               ? sessionStore.pinned.filter((x) => x !== sessionID)
-              : [...sessionStore.pinned, sessionID]
+              : [sessionID, ...sessionStore.pinned]
             setSessionStore("pinned", next)
             save()
           })

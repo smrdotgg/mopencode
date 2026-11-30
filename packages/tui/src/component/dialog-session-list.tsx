@@ -14,6 +14,7 @@ import { useClient } from "../context/client"
 import { useLocal } from "../context/local"
 import { createDebouncedSignal } from "../util/signal"
 import { useToast } from "../ui/toast"
+import { DialogSessionCopy } from "./dialog-session-copy"
 import { DialogSessionRename } from "./dialog-session-rename"
 import { DialogSessionSnooze } from "./dialog-session-snooze"
 import { Spinner } from "./spinner"
@@ -25,19 +26,26 @@ import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
 import { projectName } from "../util/project"
 import { useLocation } from "../context/location"
 import {
+  SESSION_WORKING_EXIT_GRACE_MS,
+  moveActiveSessionOrder,
+  observeSessionWorking,
   partitionSessionSidebar,
   relativeTime,
+  hasUnseenFailure,
+  sessionSidebarState,
   shelfForSection,
   snoozeWakeLabel,
   visibleSectionRows,
   type SessionSidebarActivity,
   type SessionSidebarInput,
+  type SessionSidebarMeta,
   type SessionSidebarRow,
   type SessionSidebarSections,
   type SessionSidebarStatus,
+  type SessionWorkingState,
 } from "../session-sidebar"
 
-export function DialogSessionList() {
+export function DialogSessionList(props: { workingExitGraceMs?: number } = {}) {
   const dialog = useDialog()
   const route = useRoute()
   const data = useData()
@@ -53,6 +61,8 @@ export function DialogSessionList() {
   const [search, setSearch] = createDebouncedSignal("", 150)
   const [toDelete, setToDelete] = createSignal<string>()
   const [now, setNow] = createSignal(Date.now())
+  const [settledLimit, setSettledLimit] = createSignal(100)
+  const [searchLimit, setSearchLimit] = createSignal(50)
   const shortcuts = Keymap.useShortcuts()
   const [prefs, updatePrefs] = useStorage().store("session-list", {
     initial: { allProjects: config.tabs?.scope !== "cwd" },
@@ -63,9 +73,41 @@ export function DialogSessionList() {
     activeLocation.ref ??
     data.location.default()
 
-  // The browse resource is the source of archived sessions too: the live data store only
-  // carries sessions the client has synced, and session.list without an archived filter
-  // returns both open and settled sessions.
+  function scopedQuery(current: NonNullable<ReturnType<typeof data.location.info>>) {
+    if (allProjects()) return {}
+    if (current.project.id === Project.ID.global) return { directory: current.directory }
+    return {
+      project: current.project.id,
+      subpath: path.relative(current.project.directory, current.directory).replaceAll("\\", "/"),
+    }
+  }
+
+  async function listOpenSessions(current: NonNullable<ReturnType<typeof data.location.info>>) {
+    const scope = scopedQuery(current)
+    const sessions: SessionInfo[] = []
+    const seen = new Set<string>()
+    let cursor: string | undefined
+    // T3 keeps every active thread and pages only settled history. Loading all
+    // open pages makes old pins, snoozes and working sessions reachable instead
+    // of making the user walk one combined cursor past Settled.
+    while (true) {
+      const response = await client.api.session.list({
+        ...scope,
+        archived: false,
+        limit: 100,
+        order: "desc",
+        parentID: null,
+        ...(cursor ? { cursor } : {}),
+      })
+      sessions.push(...response.data)
+      const next = response.cursor.next
+      if (response.data.length === 0 || !next || seen.has(next)) break
+      seen.add(next)
+      cursor = next
+    }
+    return sessions
+  }
+
   const [browseResults, { refetch: refetchBrowse }] = createResource(
     () => ({ allProjects: allProjects(), location: pickerLocation() }),
     async ({ allProjects, location }) => {
@@ -73,24 +115,34 @@ export function DialogSessionList() {
         if (!data.location.info(location)) await data.location.sync(location)
         const current = data.location.info(location)
         if (!current) throw new Error("Location unavailable")
-        const response = await client.api.session.list({
-          ...(allProjects
-            ? {}
-            : current.project.id === Project.ID.global
-              ? { directory: current.directory }
-              : {
-                  project: current.project.id,
-                  subpath: path.relative(current.project.directory, current.directory).replaceAll("\\", "/"),
-                }),
-          limit: 100,
-          order: "desc",
-          parentID: null,
-        })
-        return { allProjects, sessions: response.data, error: undefined }
+        const scope = scopedQuery(current)
+        const [open, settled] = await Promise.all([
+          listOpenSessions(current),
+          client.api.session.list({
+            ...scope,
+            archived: true,
+            limit: settledLimit(),
+            order: "desc",
+            parentID: null,
+          }),
+        ])
+        return {
+          allProjects,
+          location,
+          open,
+          settled: settled.data,
+          error: undefined,
+        }
       } catch (error) {
         // A transient transport failure must degrade search, not crash the TUI
         // through the root ErrorBoundary when the errored resource is read.
-        return { allProjects, sessions: [] as SessionInfo[], error }
+        return {
+          allProjects,
+          location,
+          open: [] as SessionInfo[],
+          settled: [] as SessionInfo[],
+          error,
+        }
       }
     },
   )
@@ -108,28 +160,29 @@ export function DialogSessionList() {
         const current = data.location.info(location)
         if (!current) throw new Error("Location unavailable")
         const response = await client.api.session.list({
-          ...(allProjects
-            ? {}
-            : current.project.id === Project.ID.global
-              ? { directory: current.directory }
-              : {
-                  project: current.project.id,
-                  subpath: path.relative(current.project.directory, current.directory).replaceAll("\\", "/"),
-                }),
-          ...(query ? { search: query } : {}),
-          limit: 50,
+          ...scopedQuery(current),
+          search: query,
+          limit: searchLimit(),
           order: "desc",
           parentID: null,
         })
-        return { query, allProjects, sessions: response.data, error: undefined }
+        return {
+          query,
+          allProjects,
+          location,
+          sessions: response.data,
+          hasMore: response.data.length >= searchLimit(),
+          error: undefined,
+        }
       } catch (error) {
-        return { query, allProjects, sessions: [] as SessionInfo[], error }
+        return { query, allProjects, location, sessions: [] as SessionInfo[], hasMore: false, error }
       }
     },
   )
 
-  // Snoozes wake and relative labels age on a single clock; a short tick keeps
-  // both honest without coupling the sidebar to streaming session updates.
+  // Snoozes wake, relative labels age and the Working exit grace expires on a
+  // shared clock. The grace deadline gets its own timer so the shelf changes
+  // promptly without repainting the dialog every second.
   const timer = setInterval(() => setNow(Date.now()), 30_000)
   onCleanup(() => clearInterval(timer))
 
@@ -149,29 +202,42 @@ export function DialogSessionList() {
       )
       .filter((session) => !session.parentID)
   })
-  const sessions = createMemo(() => {
-    const query = filter().trim()
+  const allSessions = createMemo(() => {
     const synced = new Map(localSessions().map((session) => [session.id, session]))
-    const fromApi = () => {
-      if (query && query === search().trim() && !searchResults.loading) {
-        const result = searchResults()
-        if (result?.query === query && result.allProjects === allProjects() && !result.error) return result.sessions
-      }
-      const result = browseResults()
-      if (result && result.allProjects === allProjects() && !result.error) return result.sessions
-      return []
-    }
     const byID = new Map<string, SessionInfo>()
     for (const session of localSessions()) byID.set(session.id, session)
-    for (const session of fromApi()) byID.set(session.id, synced.get(session.id) ?? session)
-    // Keep the route and the sessions the sidebar tracks visible even when the
-    // list response is clamped or a pin predates the returned window.
+    const browse = browseResults()
+    if (
+      browse &&
+      browse.allProjects === allProjects() &&
+      browse.location.directory === pickerLocation().directory &&
+      !browse.error
+    ) {
+      for (const session of [...browse.open, ...browse.settled]) byID.set(session.id, synced.get(session.id) ?? session)
+    }
+    const query = filter().trim()
+    if (query && query === search().trim() && !searchResults.loading) {
+      const result = searchResults()
+      if (
+        result?.query === query &&
+        result.allProjects === allProjects() &&
+        !result.error &&
+        result.location.directory === pickerLocation().directory
+      )
+        for (const session of result.sessions) byID.set(session.id, synced.get(session.id) ?? session)
+    }
+    // Keep the route and the sessions the sidebar tracks visible even when a
+    // page or the local sync window does not include them.
     for (const id of [currentSessionID(), ...local.session.pinned(), ...local.session.tracked()]) {
       if (!id || byID.has(id)) continue
       const session = synced.get(id)
       if (session) byID.set(id, session)
     }
-    return [...byID.values()].filter(
+    return [...byID.values()]
+  })
+  const sessions = createMemo(() => {
+    const query = filter().trim()
+    return allSessions().filter(
       (session) => !query || withTimestampedFallback(session).toLowerCase().includes(query.toLowerCase()),
     )
   })
@@ -186,13 +252,121 @@ export function DialogSessionList() {
     }
   }
 
+  // The server's run outcome and viewed watermark survive TUI restarts, so a
+  // completion or failure that happened while closed still reads as unseen.
+  // Local event timestamps remain for servers and runs without that detail.
+  function sessionMeta(session: SessionSidebarInput): SessionSidebarMeta {
+    const meta = local.session.meta(session.id)
+    const idle = session.time.idle
+    let completedAt = meta.completedAt
+    let failedAt = meta.failedAt
+    // A live execution event can be newer than the list snapshot that carries
+    // the server's run outcome, so the newer edge wins until the next sync.
+    if (session.outcome !== undefined && (idle ?? 0) >= Math.max(meta.completedAt ?? 0, meta.failedAt ?? 0)) {
+      completedAt = session.outcome === "succeeded" ? (idle ?? meta.completedAt) : undefined
+      failedAt = session.outcome === "failed" ? (idle ?? meta.failedAt) : undefined
+    }
+    return {
+      ...meta,
+      completedAt,
+      failedAt,
+      visitedAt: local.session.isForcedUnread(session.id)
+        ? meta.visitedAt
+        : Math.max(meta.visitedAt ?? 0, session.time.viewed ?? 0) || undefined,
+    }
+  }
+
+  const settledHasMore = createMemo(() => {
+    const result = browseResults()
+    return Boolean(
+      result &&
+        result.allProjects === allProjects() &&
+        result.location.directory === pickerLocation().directory &&
+        !result.error &&
+        result.settled.length >= settledLimit(),
+    )
+  })
+  const searchHasMore = createMemo(() => {
+    const query = filter().trim()
+    const result = searchResults()
+    return Boolean(
+      query &&
+        query === search().trim() &&
+        !searchResults.loading &&
+        result?.query === query &&
+        result.allProjects === allProjects() &&
+        result.location.directory === pickerLocation().directory &&
+        !result.error &&
+        result.hasMore,
+    )
+  })
+
+  let workingStates = new Map<string, SessionWorkingState>()
+  const pinnedSet = createMemo(() => new Set(local.session.pinned()))
+  const workingObservation = createMemo(() => {
+    const at = now()
+    const pinned = pinnedSet()
+    const observations = allSessions().flatMap((session) => {
+      const meta = sessionMeta(session)
+      const value = activity(session)
+      const state = sessionSidebarState({ session, meta, activity: value, now: at })
+      return [
+        {
+          id: session.id,
+          working: state.status === "working",
+          actionable:
+            (value.approvals ?? 0) > 0 ||
+            (value.questions?.length ?? 0) > 0 ||
+            hasUnseenFailure(meta) ||
+            session.outcome === "failed",
+          excluded: state.archived || state.snoozed || pinned.has(session.id),
+        },
+      ]
+    })
+    const observed = observeSessionWorking({
+      previous: workingStates,
+      observations,
+      now: at,
+      graceMs: props.workingExitGraceMs ?? SESSION_WORKING_EXIT_GRACE_MS,
+    })
+    workingStates = observed.states
+    return observed
+  })
+  createEffect(() => {
+    const deadline = workingObservation().nextDeadline
+    if (deadline === undefined) return
+    const handle = setTimeout(() => setNow(Date.now()), Math.max(0, deadline - Date.now()) + 10)
+    onCleanup(() => clearTimeout(handle))
+  })
+  // A snooze wake gets the same precise deadline treatment as the Working
+  // grace, so the row leaves the shelf on time instead of on the next minute
+  // or half-minute tick.
+  createEffect(() => {
+    const at = now()
+    const next = allSessions()
+      .flatMap((session) => {
+        const until = sessionMeta(session).snoozedUntil
+        return until !== undefined && until > at ? [until] : []
+      })
+      .reduce<number | undefined>(
+        (earliest, until) => (earliest === undefined || until < earliest ? until : earliest),
+        undefined,
+      )
+    if (next === undefined) return
+    const handle = setTimeout(() => setNow(Date.now()), Math.max(0, next - Date.now()) + 10)
+    onCleanup(() => clearTimeout(handle))
+  })
+
   const sections = createMemo(() =>
     partitionSessionSidebar({
       sessions: sessions(),
-      meta: (session) => local.session.meta(session.id),
+      meta: (session) => sessionMeta(session),
       activity: (session) => activity(session),
       pinned: local.session.pinned(),
       now: now(),
+      workingShelf: local.session.workingShelf(),
+      working: (session) => workingObservation().states.get(session.id)?.working ?? false,
+      returnedAt: (session) => workingObservation().states.get(session.id)?.returnedAt,
     }),
   )
 
@@ -202,6 +376,8 @@ export function DialogSessionList() {
     const query = filter().trim()
     if (query !== search().trim() || searchResults.loading)
       return { message: query ? "Searching sessions…" : "Loading sessions…", error: false }
+    if (!query && browseResults()?.error)
+      return { message: "Could not load sessions. Reopen the list to try again.", error: true }
     const result = searchResults()
     if (result?.query === query && result.error)
       return {
@@ -272,14 +448,17 @@ export function DialogSessionList() {
     const current = currentSessionID()
     const rows: DialogSelectOption<string>[] = []
 
-    function add(name: string, list: SessionSidebarRow[], shelf?: "working" | "snoozed" | "settled") {
+    function add(name: string, list: SessionSidebarRow[], shelf?: "working" | "snoozed" | "settled", hasMore = false) {
       // Do not seed the initial selection with an empty shelf placeholder while
       // the list is still loading: when sessions arrive above it, DialogSelect
       // keeps the anchor and the cursor would open on the shelf instead.
       if (sessions().length === 0 && list.length === 0 && listLoading()) return
       const expanded = shelf ? local.session.shelves()[shelf] : true
       const visible = shelf ? visibleSectionRows({ rows: list, expanded, routeSessionID: current }) : list
-      const label = shelf ? `${expanded ? "▾" : "▸"} ${name} · ${list.length}` : `${name} · ${list.length}`
+      const label = shelf
+        ? `${expanded ? "▾" : "▸"} ${name} · ${list.length}${hasMore ? "+" : ""}`
+        : `${name} · ${list.length}`
+      if (list.length === 0 && shelf !== "settled") return
       if (shelf && !expanded && visible.length === 0) {
         rows.push({
           title: list.length === 0 ? `No ${name.toLowerCase()} sessions` : `Show ${list.length} ${name.toLowerCase()}`,
@@ -289,7 +468,6 @@ export function DialogSessionList() {
         })
         return
       }
-      if (list.length === 0 && shelf !== "settled") return
       if (list.length === 0) {
         rows.push({
           title: "No settled sessions",
@@ -304,13 +482,27 @@ export function DialogSessionList() {
         option.category = label
         rows.push(option)
       }
+      if (hasMore && expanded)
+        rows.push({
+          title: `Show more ${name.toLowerCase()} sessions`,
+          value: `more:${shelf ?? "search"}`,
+          footer: "enter to load",
+          category: label,
+        })
     }
 
     add("Pinned", sections().pinned)
     add("Active", sections().active)
-    add("Working", sections().working, "working")
+    if (local.session.workingShelf()) add("Working", sections().working, "working")
     add("Snoozed", sections().snoozed, "snoozed")
-    add("Settled", sections().settled, "settled")
+    add("Settled", sections().settled, "settled", !filter().trim() && settledHasMore())
+    if (filter().trim() && searchHasMore())
+      rows.push({
+        title: "Show more search results",
+        value: "more:search",
+        footer: "enter to load",
+        category: "Search results",
+      })
     return rows
   })
 
@@ -334,6 +526,85 @@ export function DialogSessionList() {
     const shelf = value.slice("shelf:".length)
     if (shelf === "working" || shelf === "snoozed" || shelf === "settled") return shelf
     return undefined
+  }
+
+  function moreOf(value: unknown): "settled" | "search" | undefined {
+    if (typeof value !== "string" || !value.startsWith("more:")) return undefined
+    const more = value.slice("more:".length)
+    if (more === "settled" || more === "search") return more
+    return undefined
+  }
+
+  function isActionRow(value: unknown) {
+    return isShelf(value) || moreOf(value) !== undefined
+  }
+
+  let undoAction: { run: () => void | Promise<void>; expires: number } | undefined
+  function offerUndo(message: string, run: () => void | Promise<void>) {
+    const action = { run, expires: Date.now() + 5000 }
+    undoAction = action
+    toast.show({
+      variant: "info",
+      message,
+      action: {
+        label: "undo",
+        run: () => {
+          if (undoAction !== action || Date.now() > action.expires) return
+          undoAction = undefined
+          void run()
+        },
+      },
+    })
+  }
+  function undoLast() {
+    if (!undoAction || Date.now() > undoAction.expires) return
+    const action = undoAction.run
+    undoAction = undefined
+    toast.dismiss()
+    void action()
+  }
+
+  function loadMore(value: string | undefined) {
+    const more = moreOf(value)
+    if (more === "settled") {
+      setSettledLimit((limit) => limit + 100)
+      void refetchBrowse()
+      return
+    }
+    if (more === "search") {
+      setSearchLimit((limit) => limit + 50)
+      void refetchSearch()
+    }
+  }
+
+  function loadMoreSessions() {
+    if (filter().trim()) {
+      if (searchHasMore()) loadMore("more:search")
+      return
+    }
+    if (settledHasMore()) loadMore("more:settled")
+  }
+
+  function copySelected() {
+    const id = selectedID()
+    if (!id || isActionRow(id)) return
+    const target = sessions().find((item) => item.id === id)
+    if (!target) return
+    dialog.replace(() => (
+      <DialogSessionCopy
+        sessionID={target.id}
+        directory={target.location.directory}
+        onDone={() => dialog.replace(() => <DialogSessionList workingExitGraceMs={props.workingExitGraceMs} />)}
+      />
+    ))
+  }
+
+  function togglePin(sessionID: string) {
+    const snapshot = local.session.snapshot(sessionID)
+    local.session.togglePin(sessionID)
+    offerUndo(local.session.isPinned(sessionID) ? "Pinned session" : "Unpinned session", () =>
+      local.session.restore(sessionID, snapshot),
+    )
   }
 
   function sectionOf(sessionID: string | undefined): keyof SessionSidebarSections | undefined {
@@ -360,7 +631,8 @@ export function DialogSessionList() {
     if (search()) await refetchSearch()
   }
 
-  async function setArchived(sessionID: string, archived: boolean) {
+  async function setArchived(sessionID: string, archived: boolean, announce = true) {
+    const snapshot = local.session.snapshot(sessionID)
     try {
       await client.api.session.update({ sessionID, archived })
     } catch (error) {
@@ -371,8 +643,14 @@ export function DialogSessionList() {
       })
       return
     }
-    if (archived) local.session.wake(sessionID)
+    if (archived) local.session.settle(sessionID)
+    else local.session.wake(sessionID)
     await refreshLists()
+    if (!announce || !archived) return
+    offerUndo("Settled session", async () => {
+      await setArchived(sessionID, false, false)
+      local.session.restore(sessionID, snapshot)
+    })
   }
 
   onMount(() => dialog.setSize("large"))
@@ -395,7 +673,7 @@ export function DialogSessionList() {
 
   function requestDelete() {
     const id = selectedID()
-    if (!id || isShelf(id)) return
+    if (!id || isActionRow(id)) return
     if (toDelete() === id) {
       void remove(id)
       return
@@ -405,20 +683,34 @@ export function DialogSessionList() {
 
   function renameSelected() {
     const id = selectedID()
-    if (!id || isShelf(id)) return
+    if (!id || isActionRow(id)) return
     const session = sessions().find((item) => item.id === id)
     DialogSessionRename.show(dialog, id, session && withTimestampedFallback(session))
+  }
+
+  function moveSelection(direction: -1 | 1) {
+    const id = selectedID()
+    if (!id || isActionRow(id)) return
+    if (local.session.isPinned(id)) {
+      local.session.movePin(id, direction)
+      return
+    }
+    // T3 pauses manual Active ordering while the Working section is on, when
+    // Active follows the most recent return instead.
+    if (local.session.workingShelf() || sectionOf(id) !== "active") return
+    const move = moveActiveSessionOrder(sections().active, id, direction)
+    if (move) local.session.setActiveOrderKey(move.sessionID, move.orderKey)
   }
 
   // T3's context menu is stateful; the terminal action bar shows only the
   // actions that apply to the selected row so the footer stays readable.
   const actions = createMemo(() => {
     const id = selectedID()
-    if (!id || isShelf(id)) return []
+    if (!id || isActionRow(id)) return []
     const section = sectionOf(id)
     if (!section) return []
-    const meta = local.session.meta(id)
     const session = sessions().find((item) => item.id === id)
+    const meta = session ? sessionMeta(session) : local.session.meta(id)
     const working = session ? activity(session).status === "running" : false
     const snoozed = section === "snoozed"
     const settled = section === "settled"
@@ -428,7 +720,7 @@ export function DialogSessionList() {
         title: "pin/unpin",
         hidden: sessionTabs.enabled(),
         onTrigger: (option: { value: string }) => {
-          if (!isShelf(option.value)) local.session.togglePin(option.value)
+          if (!isShelf(option.value)) togglePin(option.value)
         },
       },
       ...(snoozed
@@ -437,7 +729,10 @@ export function DialogSessionList() {
               command: "session.wake",
               title: "wake",
               onTrigger: (option: { value: string }) => {
-                if (!isShelf(option.value)) local.session.wake(option.value)
+                if (isShelf(option.value)) return
+                const snapshot = local.session.snapshot(option.value)
+                local.session.wake(option.value)
+                offerUndo("Woke session", () => local.session.restore(option.value, snapshot))
               },
             },
           ]
@@ -453,7 +748,9 @@ export function DialogSessionList() {
                   dialog.replace(() => (
                     <DialogSessionSnooze
                       sessionID={option.value}
-                      onDone={() => dialog.replace(() => <DialogSessionList />)}
+                      onDone={() =>
+                        dialog.replace(() => <DialogSessionList workingExitGraceMs={props.workingExitGraceMs} />)
+                      }
                     />
                   ))
                 },
@@ -485,7 +782,7 @@ export function DialogSessionList() {
               command: "session.mark_unread",
               title: "unread",
               onTrigger: (option: { value: string }) => {
-                if (!isShelf(option.value)) local.session.markUnread(option.value)
+                if (!isShelf(option.value)) local.session.markUnread(option.value, meta.completedAt!)
               },
             },
           ]
@@ -509,6 +806,14 @@ export function DialogSessionList() {
           if (isShelf(option.value)) return
           const target = sessions().find((item) => item.id === option.value)
           DialogSessionRename.show(dialog, option.value, target && withTimestampedFallback(target))
+        },
+      },
+      {
+        command: "session.regenerate_title",
+        title: "regenerate",
+        onTrigger: (option: { value: string }) => {
+          if (isShelf(option.value)) return
+          void data.session.title.generate(option.value).catch((error) => toast.error(error))
         },
       },
     ]
@@ -562,29 +867,45 @@ export function DialogSessionList() {
         },
         {
           bind: "alt+up",
-          title: "Move pinned session up",
+          title: "Move session up",
           group: "Session",
-          run: () => {
-            const id = selectedID()
-            if (!id || !local.session.isPinned(id)) return
-            local.session.movePin(id, -1)
-          },
+          run: () => moveSelection(-1),
         },
         {
           bind: "alt+down",
-          title: "Move pinned session down",
+          title: "Move session down",
           group: "Session",
-          run: () => {
-            const id = selectedID()
-            if (!id || !local.session.isPinned(id)) return
-            local.session.movePin(id, 1)
-          },
+          run: () => moveSelection(1),
         },
         {
           bind: "ctrl+shift+g",
           title: "Toggle sidebar shelf",
           group: "Session",
           run: () => toggleShelf(selectedID()),
+        },
+        {
+          bind: "ctrl+shift+w",
+          title: "Toggle Working section",
+          group: "Session",
+          run: () => local.session.toggleWorkingShelf(),
+        },
+        {
+          id: "session.copy_reference",
+          title: "Copy session path or ID",
+          group: "Session",
+          run: copySelected,
+        },
+        {
+          bind: "ctrl+shift+m",
+          title: "Load more sessions",
+          group: "Session",
+          run: loadMoreSessions,
+        },
+        {
+          bind: "ctrl+z",
+          title: "Undo sidebar action",
+          group: "Session",
+          run: undoLast,
         },
         {
           bind: "ctrl+r",
@@ -624,11 +945,18 @@ export function DialogSessionList() {
           local.session.toggleShelf(shelf)
           return
         }
+        if (moreOf(option.value)) {
+          loadMore(option.value)
+          return
+        }
         route.navigate({ type: "session", sessionID: option.value })
         dialog.clear()
       }}
       footerHints={[
         ...(newDesigns() ? [] : quickSwitchFooterHints()),
+        ...(local.session.workingShelf()
+          ? []
+          : [{ title: "working off", label: "ctrl+shift+w", side: "right" as const }]),
         { title: allProjects() ? "current directory" : "all projects", label: "ctrl+a", side: "right" },
       ]}
     />

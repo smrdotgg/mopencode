@@ -2,14 +2,20 @@ import { describe, expect, test } from "bun:test"
 import {
   DEFAULT_SHELVES,
   INDEFINITE_SNOOZE_UNTIL,
+  SESSION_WORKING_EXIT_GRACE_MS,
+  activeOrderKeyBetween,
   effectiveSnoozed,
   hasUnseenCompletion,
+  moveActiveSessionOrder,
+  observeSessionWorking,
   parseCustomSnooze,
   partitionSessionSidebar,
+  sessionActiveOrderKey,
   sessionRaisedHand,
   sessionSidebarState,
   snoozePresets,
   snoozeWakeLabel,
+  sortActiveSessionRows,
   visibleSectionRows,
   type SessionSidebarInput,
   type SessionSidebarMeta,
@@ -20,15 +26,16 @@ const HOUR = 60 * 60 * 1000
 
 function session(
   id: string,
-  input: { updated?: number; archived?: number; parentID?: string } = {},
+  input: { created?: number; updated?: number; idle?: number; archived?: number; parentID?: string } = {},
 ): SessionSidebarInput {
   return {
     id,
     title: id,
     parentID: input.parentID,
     time: {
-      created: NOW - 10 * HOUR,
+      created: input.created ?? NOW - 10 * HOUR,
       updated: input.updated ?? NOW - HOUR,
+      idle: input.idle,
       archived: input.archived,
     },
   }
@@ -45,7 +52,11 @@ function state(input: {
   return sessionSidebarState({
     session: input.session ?? session("ses_a"),
     meta: input.meta ?? {},
-    activity: { status: input.status, approvals: input.approvals, questions: input.questions },
+    activity: {
+      status: input.status,
+      approvals: input.approvals,
+      questions: input.questions,
+    },
     now: input.now ?? NOW,
   })
 }
@@ -186,5 +197,181 @@ describe("partition", () => {
 
   test("shelves start collapsed like T3", () => {
     expect(DEFAULT_SHELVES).toEqual({ working: false, snoozed: false, settled: false })
+  })
+})
+
+describe("active order", () => {
+  function rows() {
+    return partitionSessionSidebar({
+      sessions: [
+        session("new", { created: NOW - 1000 }),
+        session("middle", { created: NOW - 2000 }),
+        session("old", { created: NOW - 3000 }),
+      ],
+      meta: () => ({}),
+      activity: () => ({ status: "idle" }),
+      pinned: [],
+      now: NOW,
+      workingShelf: false,
+    }).active
+  }
+
+  test("unarranged sessions follow create time and ignore later activity", () => {
+    const active = partitionSessionSidebar({
+      sessions: [
+        session("new", { created: NOW - 1000, updated: NOW - 5000 }),
+        session("old", { created: NOW - 3000, updated: NOW }),
+      ],
+      meta: () => ({}),
+      activity: () => ({ status: "idle" }),
+      pinned: [],
+      now: NOW,
+      workingShelf: false,
+    }).active
+    expect(active.map((row) => row.session.id)).toEqual(["new", "old"])
+  })
+
+  test("a move writes one key between its new neighbours and survives a reload", () => {
+    const move = moveActiveSessionOrder(rows(), "new", 1)
+    expect(move).toBeDefined()
+    expect(move!.orderKey.startsWith("0")).toBe(true)
+    expect(activeOrderKeyBetween(sessionActiveOrderKey(rows()[1]!), sessionActiveOrderKey(rows()[2]!))!).toBe(
+      move!.orderKey,
+    )
+
+    const saved = new Map([[move!.sessionID, move!.orderKey]])
+    const reloaded = partitionSessionSidebar({
+      sessions: [
+        session("new", { created: NOW - 1000 }),
+        session("middle", { created: NOW - 2000 }),
+        session("old", { created: NOW - 3000 }),
+      ],
+      meta: (item) => ({ activeOrderKey: saved.get(item.id) }),
+      activity: () => ({ status: "idle" }),
+      pinned: [],
+      now: NOW,
+      workingShelf: false,
+    }).active
+    expect(reloaded.map((row) => row.session.id)).toEqual(["middle", "new", "old"])
+  })
+
+  test("new and reopened sessions stay above the saved order", () => {
+    const saved = new Map([["old", activeOrderKeyBetween(null, null)!]])
+    const active = partitionSessionSidebar({
+      sessions: [
+        session("new", { created: NOW }),
+        session("old", { created: NOW - 10_000 }),
+        session("middle", { created: NOW - 5000 }),
+      ],
+      meta: (item) => ({ activeOrderKey: saved.get(item.id) }),
+      activity: () => ({ status: "idle" }),
+      pinned: [],
+      now: NOW,
+      workingShelf: false,
+    }).active
+    expect(active.map((row) => row.session.id)).toEqual(["new", "middle", "old"])
+  })
+
+  test("turning the Working section off returns working rows to ordered Active", () => {
+    const sessions = [session("a", { created: NOW - 1000 }), session("b", { created: NOW - 2000 })]
+    const enabled = partitionSessionSidebar({
+      sessions,
+      meta: () => ({}),
+      activity: (item) => ({ status: item.id === "b" ? "running" : "idle" }),
+      pinned: [],
+      now: NOW,
+      workingShelf: true,
+    })
+    expect(enabled.working.map((row) => row.session.id)).toEqual(["b"])
+    const disabled = partitionSessionSidebar({
+      sessions,
+      meta: () => ({}),
+      activity: (item) => ({ status: item.id === "b" ? "running" : "idle" }),
+      pinned: [],
+      now: NOW,
+      workingShelf: false,
+    })
+    expect(disabled.working).toEqual([])
+    expect(disabled.active.map((row) => row.session.id)).toEqual(["a", "b"])
+  })
+
+  test("sortActiveSessionRows is stable for equal keys", () => {
+    const active = rows()
+    expect(sortActiveSessionRows(active).map((row) => row.session.id)).toEqual(["new", "middle", "old"])
+  })
+})
+
+describe("working shelf", () => {
+  test("a stopped run keeps its row for the grace window, then records a return", () => {
+    const previous = new Map()
+    const started = observeSessionWorking({
+      previous,
+      observations: [{ id: "ses_a", working: true, actionable: false, excluded: false }],
+      now: NOW,
+    })
+    expect(started.states.get("ses_a")).toEqual({ working: true, returnedAt: undefined })
+    expect(started.nextDeadline).toBeUndefined()
+
+    const stopping = observeSessionWorking({
+      previous: started.states,
+      observations: [{ id: "ses_a", working: false, actionable: false, excluded: false }],
+      now: NOW + 100,
+    })
+    const deadline = NOW + 100 + SESSION_WORKING_EXIT_GRACE_MS
+    expect(stopping.states.get("ses_a")).toEqual({ working: true, deadline, returnedAt: undefined })
+    expect(stopping.nextDeadline).toBe(deadline)
+
+    const stillHeld = observeSessionWorking({
+      previous: stopping.states,
+      observations: [{ id: "ses_a", working: false, actionable: false, excluded: false }],
+      now: deadline - 1,
+    })
+    expect(stillHeld.states.get("ses_a")?.working).toBe(true)
+
+    const returned = observeSessionWorking({
+      previous: stillHeld.states,
+      observations: [{ id: "ses_a", working: false, actionable: false, excluded: false }],
+      now: deadline,
+    })
+    expect(returned.states.get("ses_a")).toEqual({ working: false, returnedAt: deadline })
+    expect(returned.nextDeadline).toBeUndefined()
+  })
+
+  test("a failure or a request leaves Working at once", () => {
+    const previous = observeSessionWorking({
+      previous: new Map(),
+      observations: [{ id: "ses_a", working: true, actionable: false, excluded: false }],
+      now: NOW,
+    }).states
+    const stopped = observeSessionWorking({
+      previous,
+      observations: [{ id: "ses_a", working: false, actionable: true, excluded: false }],
+      now: NOW + 100,
+    })
+    expect(stopped.states.get("ses_a")).toEqual({ working: false, returnedAt: NOW + 100 })
+  })
+
+  test("Active follows the latest return before the last update", () => {
+    const sections = partitionSessionSidebar({
+      sessions: [session("returned", { updated: NOW - 5000 }), session("recent", { updated: NOW - 1000 })],
+      meta: () => ({}),
+      activity: () => ({ status: "idle" }),
+      pinned: [],
+      now: NOW,
+      returnedAt: (item) => (item.id === "returned" ? NOW : undefined),
+    })
+    expect(sections.active.map((row) => row.session.id)).toEqual(["returned", "recent"])
+  })
+
+  test("a working shelf disabled still keeps status working on Active rows", () => {
+    const sections = partitionSessionSidebar({
+      sessions: [session("working", { updated: NOW })],
+      meta: () => ({}),
+      activity: () => ({ status: "running" }),
+      pinned: [],
+      now: NOW,
+      workingShelf: false,
+    })
+    expect(sections.active[0]?.state.status).toBe("working")
   })
 })
