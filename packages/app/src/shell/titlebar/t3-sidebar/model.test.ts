@@ -7,14 +7,18 @@ import {
   moveActiveOrder,
   observeWorking,
   partitionRows,
+  rangeT3Selection,
   snoozePresets,
   snoozeWakeLabel,
   sortActiveRows,
+  t3ModelLabel,
   t3RaisedHand,
   t3Row,
   t3RowState,
   t3Snoozed,
+  t3SweepKeys,
   t3Woke,
+  toggleT3Selection,
   visibleShelfRows,
   type T3Meta,
   type T3RowInput,
@@ -287,6 +291,44 @@ describe("shelf visibility", () => {
       visibleShelfRows({ rows, expanded: false, routeKey: rows[1]!.input.key }).map((item) => item.input.id),
     ).toEqual(["b"])
     expect(visibleShelfRows({ rows, expanded: true, routeKey: rows[1]!.input.key })).toHaveLength(2)
+  })
+})
+
+describe("selection and action sweeps", () => {
+  const ordered = ["a", "b", "c", "d"]
+
+  test("modified click starts from the open row and keeps the range anchor when deselecting", () => {
+    expect(toggleT3Selection({ keys: [], key: "b", open: "a", ordered })).toEqual({
+      keys: ["a", "b"],
+      anchor: "b",
+    })
+
+    expect(toggleT3Selection({ keys: ["a", "b"], anchor: "b", key: "b", open: "a", ordered })).toEqual({
+      keys: ["a"],
+      anchor: "b",
+    })
+  })
+
+  test("shift range adds to the selection and starts from the open row", () => {
+    expect(rangeT3Selection({ keys: [], key: "c", open: "b", ordered })).toEqual({
+      keys: ["b", "c"],
+      anchor: "b",
+    })
+
+    expect(rangeT3Selection({ keys: ["a", "c"], anchor: "c", key: "d", ordered })).toEqual({
+      keys: ["a", "c", "d"],
+      anchor: "c",
+    })
+  })
+
+  test("an action sweep covers same-section rows and skips rows the action cannot apply to", () => {
+    expect(t3SweepKeys({ ordered, origin: "a", target: "c" })).toEqual(["a", "b", "c"])
+    expect(t3SweepKeys({ ordered, origin: "d", target: "b", allowed: (key) => key !== "c" })).toEqual(["b", "d"])
+  })
+
+  test("the row model reference uses the provider and model", () => {
+    expect(t3ModelLabel({ providerID: "openai", id: "gpt-test" })).toBe("openai/gpt-test")
+    expect(t3ModelLabel(undefined)).toBeUndefined()
   })
 })
 

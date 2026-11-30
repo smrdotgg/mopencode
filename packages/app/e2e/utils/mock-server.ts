@@ -102,6 +102,8 @@ export interface MockServerConfig {
   onRevertStage?: (input: { sessionID: string; messageID: string }) => void
   onSession?: (sessionID: string) => void
   events?: () => OpenCodeEvent[]
+  // Holds GET /api/session/:id after taking the answer snapshot, so a test can return a stale archive state.
+  beforeSessionGetResponse?: (sessionID: string) => Promise<void>
   eventRetry?: number
   // Idle event streams send a comment every 15 s like the real server. Set false only to test the client's stall watchdog.
   keepalive?: boolean
@@ -1276,6 +1278,7 @@ function mockHandlers(
                 (Predicate.isObject(session.location) && session.location.directory === ctx.query.directory) ||
                 session.directory === ctx.query.directory,
             )
+            .filter((session) => !ctx.query.project || (session.projectID ?? "project") === ctx.query.project)
             .filter((session) => {
               if (ctx.query.parentID === undefined) return true
 
@@ -1341,10 +1344,13 @@ function mockHandlers(
           Effect.suspend(() => {
             config.onSession?.(ctx.params.sessionID)
             const session = config.sessions.find((item) => item.id === ctx.params.sessionID)
+            const response = session ? { data: currentSession(session, config.directory) } : undefined
 
-            return session
-              ? Effect.succeed({ data: currentSession(session, config.directory) })
-              : Effect.fail(new MockNotFound({ message: "Session not found" }))
+            return Effect.promise(async () => config.beforeSessionGetResponse?.(ctx.params.sessionID)).pipe(
+              Effect.andThen(() =>
+                response ? Effect.succeed(response) : Effect.fail(new MockNotFound({ message: "Session not found" })),
+              ),
+            )
           }),
         sessionRemove: () => noContent,
         sessionShell: () => noContent,

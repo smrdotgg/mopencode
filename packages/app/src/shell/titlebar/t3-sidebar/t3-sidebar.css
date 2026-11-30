@@ -59,3 +59,9 @@ html[data-t3-dragging] * {
 [data-t3-row][data-dragging] {
   opacity: 0.55;
 }
+
+/* An action sweep previews the rows it will apply to. */
+[data-t3-row][data-sweep] {
+  background-color: var(--v2-overlay-simple-overlay-pressed);
+  color: var(--v2-text-text-base);
+}

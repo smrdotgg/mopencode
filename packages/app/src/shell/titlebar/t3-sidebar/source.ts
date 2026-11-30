@@ -36,8 +36,12 @@ export function t3EntryKey(server: string, sessionID: string) {
  * settled sessions from every visible server, pages both on demand, and searches
  * titles through the server's own filter. Loaded sessions are remembered by the
  * client data layer, so live events keep the rows current.
+ *
+ * A single-project scope is also a server query. Multi-project scope still queries
+ * each server's newest page and filters by project locally because `session.list`
+ * accepts one project ID.
  */
-export function createT3SessionSource() {
+export function createT3SessionSource(scope: () => readonly string[] = () => []) {
   const global = useGlobal()
   const servers = useServers()
 
@@ -67,7 +71,29 @@ export function createT3SessionSource() {
       return ctx ? [{ conn, server, ctx }] : []
     })
 
-  const pageKey = (server: string, bucket: Bucket) => `${server}\u0000${bucket}`
+  const scopeKey = () => [...new Set(scope())].sort().join(",")
+
+  const projectID = () => {
+    const values = scope()
+
+    return values.length === 1 ? values[0] : undefined
+  }
+
+  const inScope = (key: string, projectID: string) => {
+    const values = key === "" ? [] : key.split(",")
+
+    return values.length === 0 || values.includes(projectID)
+  }
+
+  const pageKey = (server: string, bucket: Bucket) => `${server}\u0000${bucket}\u0000${scopeKey()}`
+
+  const pageKeyFields = (key: string) => {
+    const [server, bucket, projectIDs] = key.split("\u0000")
+
+    return server && (bucket === "active" || bucket === "archived") && projectIDs !== undefined
+      ? { server, bucket, projectIDs }
+      : undefined
+  }
 
   const remember = (ctx: ServerCtx, sessions: readonly SessionInfo[]) =>
     sessions.forEach((session) => ctx.data.session.remember(session))
@@ -103,6 +129,7 @@ export function createT3SessionSource() {
         order: "desc",
         parentID: null,
         archived: input.archived,
+        project: projectID(),
         cursor: input.cursor,
         search: input.search,
       },
@@ -175,21 +202,19 @@ export function createT3SessionSource() {
       },
     }
 
-    ;(["active", "archived"] as const).forEach((bucket) => {
-      const key = pageKey(item.server, bucket)
+    // Every loaded scope keeps its own page, so a move applies to all of them. A project-scoped page only holds the
+    // session when its filter includes that project.
+    Object.keys(pages).forEach((key) => {
+      const fields = pageKeyFields(key)
 
-      if (!pages[key]) return
+      if (!fields || fields.server !== item.server) return
 
       setPages(key, "sessions", (sessions) => sessions.filter((entry) => entry.id !== sessionID))
+
+      if (!session || fields.bucket !== to || !inScope(fields.projectIDs, session.projectID)) return
+
+      setPages(key, "sessions", (sessions) => [session, ...sessions])
     })
-
-    if (!session) return
-
-    const key = pageKey(item.server, to)
-
-    if (!pages[key]) return
-
-    setPages(key, "sessions", (sessions) => [session, ...sessions])
   }
 
   const setArchived = (entry: T3Entry, archived: boolean) =>
@@ -199,10 +224,10 @@ export function createT3SessionSource() {
     })
 
   const prune = (item: { server: ServerConnection.Key }, sessionID: string) => {
-    ;(["active", "archived"] as const).forEach((bucket) => {
-      const key = pageKey(item.server, bucket)
+    Object.keys(pages).forEach((key) => {
+      const fields = pageKeyFields(key)
 
-      if (!pages[key]) return
+      if (!fields || fields.server !== item.server) return
 
       setPages(key, "sessions", (sessions) => sessions.filter((entry) => entry.id !== sessionID))
     })
@@ -357,6 +382,27 @@ export function createT3SessionSource() {
     if (search.loading || !search.more) return
     runSearch(search.query, true)
   }
+
+  // A scope change asks the server for that scope's newest pages; cached pages for another scope stay untouched.
+  let lastScopeKey = scopeKey()
+
+  createEffect(() => {
+    const key = scopeKey()
+
+    if (key === lastScopeKey) return
+    lastScopeKey = key
+
+    untrack(() => {
+      connections().forEach((item) => {
+        if (item.ctx.sdk.connection.status() !== "connected") return
+
+        load(item, "active", "first")
+        load(item, "archived", "first")
+      })
+
+      if (search.query.trim()) runSearch(search.query)
+    })
+  })
 
   const loadMoreActive = () =>
     connections().forEach((item) => {

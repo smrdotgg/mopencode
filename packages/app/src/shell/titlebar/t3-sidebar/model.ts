@@ -54,6 +54,82 @@ export type T3Row = {
   state: T3RowState
 }
 
+/** The `provider/model` reference shape OpenCode uses for a session's selected model. */
+export function t3ModelLabel(model: { id: string; providerID: string } | undefined) {
+  return model ? `${model.providerID}/${model.id}` : undefined
+}
+
+export type T3Selection = { keys: string[]; anchor?: string }
+
+/**
+ * T3 starts a multi-selection from the open row, so Ctrl-clicking another row
+ * selects both. Removing the clicked row keeps the range anchor.
+ */
+export function toggleT3Selection(input: {
+  keys: readonly string[]
+  anchor?: string
+  key: string
+  open?: string
+  ordered?: readonly string[]
+}): T3Selection {
+  const keys = new Set(input.keys)
+
+  if (keys.size === 0 && input.open && input.open !== input.key && input.ordered?.includes(input.open))
+    keys.add(input.open)
+
+  const present = keys.has(input.key)
+
+  if (present) keys.delete(input.key)
+  else keys.add(input.key)
+
+  return { keys: [...keys], anchor: present ? input.anchor : input.key }
+}
+
+/** A Shift range adds to the current selection and starts from the open row when nothing is selected. */
+export function rangeT3Selection(input: {
+  keys: readonly string[]
+  anchor?: string
+  key: string
+  open?: string
+  ordered: readonly string[]
+}): T3Selection {
+  const anchor = input.anchor ?? (input.open && input.ordered.includes(input.open) ? input.open : input.key)
+  const from = input.ordered.indexOf(anchor)
+  const to = input.ordered.indexOf(input.key)
+  const keys = new Set(input.keys)
+
+  if (from === -1 || to === -1) {
+    keys.add(input.key)
+
+    return { keys: [...keys], anchor: input.key }
+  }
+
+  for (let index = Math.min(from, to); index <= Math.max(from, to); index += 1) {
+    const candidate = input.ordered[index]
+
+    if (candidate) keys.add(candidate)
+  }
+
+  return { keys: [...keys], anchor }
+}
+
+/** The contiguous same-section rows an action sweep covers, as T3's `resolveSidebarSweepKeys` does. */
+export function t3SweepKeys(input: {
+  ordered: readonly string[]
+  origin: string
+  target: string
+  allowed?: (key: string) => boolean
+}) {
+  const origin = input.ordered.indexOf(input.origin)
+  const target = input.ordered.indexOf(input.target)
+
+  if (origin === -1 || target === -1) return []
+
+  return input.ordered
+    .slice(Math.min(origin, target), Math.max(origin, target) + 1)
+    .filter((key) => input.allowed?.(key) ?? true)
+}
+
 export type T3Sections = {
   pinned: T3Row[]
   active: T3Row[]
