@@ -7,6 +7,12 @@ on:
     branches: [dev, beta]
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit to validate. Defaults to the caller's SHA."
+        required: false
+        type: string
 
 concurrency:
   group: ${{ case(github.ref == 'refs/heads/dev', format('{0}-{1}', github.workflow, github.run_id), format('{0}-{1}', github.workflow, github.event.pull_request.number || github.ref)) }}
@@ -21,6 +27,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           # A pull request checks out its merge into the current base; the first parent is that base.
           fetch-depth: 2
 

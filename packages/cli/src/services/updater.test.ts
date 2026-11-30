@@ -40,6 +40,13 @@ describe("updater", () => {
     expect(action("1.2.4", "1.2.3", "notify")).toBe("notify")
   })
 
+  test("compares MOpenCode upstream-base versions with their fork revision", () => {
+    expect(action("2.4.3-mopencode.1", "2.4.3-mopencode.2", "notify")).toBe("notify")
+    expect(action("2.4.3-mopencode.2", "2.4.4-mopencode.1", "notify")).toBe("notify")
+    expect(action("2.4.3-mopencode.1", "2.4.3-mopencode.1", "notify")).toBe("none")
+    expect(action("v2.4.3-mopencode.1", "2.4.3-mopencode.1", "notify")).toBe("none")
+  })
+
   test("accepts strict release version variants", () => {
     expect(action("v1.2.3", " 1.2.4\n", "notify")).toBe("notify")
     expect(action("1.2.3-alpha.1", "1.2.3-alpha.2", "notify")).toBe("notify")
