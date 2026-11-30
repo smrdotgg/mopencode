@@ -3,6 +3,16 @@ import { createStore } from "solid-js/store"
 import type { SessionInfo } from "@opencode/client/promise"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
+import {
+  beginT3Load,
+  failT3Load,
+  finishT3Load,
+  initialT3Page,
+  planT3Load,
+  T3_PAGE_LIMIT,
+  type T3LoadKind,
+  type T3PageState,
+} from "./source-model"
 
 export type T3Entry = {
   /** `${server}\u0000${sessionID}`, the key local sidebar state and pins use. */
@@ -13,21 +23,9 @@ export type T3Entry = {
   session: SessionInfo
 }
 
-const PAGE_LIMIT = 50
-
 const REFRESH_DELAY_MS = 250
 
 type Bucket = "active" | "archived"
-
-type Page = {
-  sessions: SessionInfo[]
-  cursor?: string
-  more: boolean
-  loading: boolean
-  failed: boolean
-}
-
-const emptyPage = (): Page => ({ sessions: [], cursor: undefined, more: false, loading: false, failed: false })
 
 export function t3EntryKey(server: string, sessionID: string) {
   return `${server}\u0000${sessionID}`
@@ -43,7 +41,7 @@ export function createT3SessionSource() {
   const global = useGlobal()
   const servers = useServers()
 
-  const [pages, setPages] = createStore<Record<string, Page>>({})
+  const [pages, setPages] = createStore<Record<string, T3PageState>>({})
 
   const [search, setSearch] = createStore<{
     query: string
@@ -56,6 +54,7 @@ export function createT3SessionSource() {
 
   const controllers = new Map<string, AbortController>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  const connectionStatus = new Map<string, string>()
   let searchAttempt = 0
   let searchTimer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
@@ -100,7 +99,7 @@ export function createT3SessionSource() {
   ) =>
     item.ctx.sdk.api.session.list(
       {
-        limit: PAGE_LIMIT,
+        limit: T3_PAGE_LIMIT,
         order: "desc",
         parentID: null,
         archived: input.archived,
@@ -110,42 +109,33 @@ export function createT3SessionSource() {
       { signal },
     )
 
-  const load = (item: { ctx: ServerCtx; server: ServerConnection.Key }, bucket: Bucket, cursor?: string) => {
+  const load = (item: { ctx: ServerCtx; server: ServerConnection.Key }, bucket: Bucket, kind: T3LoadKind) => {
     const key = pageKey(item.server, bucket)
-    const current = pages[key] ?? emptyPage()
+    const current = pages[key] ?? initialT3Page()
+    const plan = planT3Load(current, kind)
+
+    // Loading more without a saved cursor is a no-op; a refresh always starts from the newest page.
+    if (!plan) return
 
     controllers.get(key)?.abort()
     const controller = new AbortController()
     controllers.set(key, controller)
 
-    setPages(key, { ...current, loading: true, failed: false })
+    setPages(key, beginT3Load(current, plan))
 
     void Promise.try(() =>
-      list(item, { archived: bucket === "archived", cursor: cursor ?? current.cursor }, controller.signal),
+      list(item, { archived: bucket === "archived", cursor: plan.cursor }, controller.signal),
     ).then(
       (response) => {
         if (disposed || controller.signal.aborted) return
 
         remember(item.ctx, response.data)
-
-        setPages(key, (page) => ({
-          sessions: cursor
-            ? [
-                ...page.sessions,
-                ...response.data.filter((session) => !page.sessions.some((existing) => existing.id === session.id)),
-              ]
-            : response.data,
-          cursor: response.cursor.next ?? undefined,
-          // The server returns a next cursor even for a short final page; a full page is what says more may exist.
-          more: response.data.length > 0 && response.data.length === PAGE_LIMIT && response.cursor.next !== undefined,
-          loading: false,
-          failed: false,
-        }))
+        setPages(key, (page) => finishT3Load(page, response, plan.mode))
       },
       () => {
         if (disposed || controller.signal.aborted) return
 
-        setPages(key, { loading: false, failed: true })
+        setPages(key, (page) => failT3Load(page))
       },
     )
   }
@@ -164,7 +154,7 @@ export function createT3SessionSource() {
 
         const current = connections().find((connection) => connection.server === item.server)
 
-        if (current) load(current, bucket)
+        if (current) load(current, bucket, "first")
       }, REFRESH_DELAY_MS),
     )
   }
@@ -176,6 +166,7 @@ export function createT3SessionSource() {
     snapshot?: SessionInfo,
   ) => {
     const current = snapshot ?? item.ctx.data.session.get(sessionID)
+
     const session = current && {
       ...current,
       time: {
@@ -222,11 +213,21 @@ export function createT3SessionSource() {
   createEffect(() => {
     connections().forEach((item) => {
       const status = item.ctx.sdk.connection.status()
+      const previous = connectionStatus.get(item.server)
+      connectionStatus.set(item.server, status)
 
       untrack(() => {
         if (status !== "connected") return
-        if (!loaded(item, "active")) load(item, "active")
-        if (!loaded(item, "archived")) load(item, "archived")
+
+        if (!loaded(item, "active")) load(item, "active", "first")
+
+        if (!loaded(item, "archived")) load(item, "archived", "first")
+
+        // A reconnect refreshes the newest page. It must not resume from a cursor left by Show more.
+        if (previous !== undefined && previous !== "connected") {
+          load(item, "active", "first")
+          load(item, "archived", "first")
+        }
       })
 
       onCleanup(item.ctx.data.on("session.created", () => reloadSoon(item, "active")))
@@ -311,7 +312,9 @@ export function createT3SessionSource() {
               ...data.flatMap((item) => item.sessions.map((session) => ({ server: item.server, session }))),
             ]
           : data.flatMap((item) => item.sessions.map((session) => ({ server: item.server, session })))
+
         const seen = new Set<string>()
+
         const unique = joined.filter((result) => {
           const key = t3EntryKey(result.server, result.session.id)
 
@@ -320,6 +323,7 @@ export function createT3SessionSource() {
 
           return true
         })
+
         const cursors = { ...current.cursors }
 
         data.forEach((item) => (cursors[item.server] = item.next ?? undefined))
@@ -327,7 +331,7 @@ export function createT3SessionSource() {
         return {
           results: unique,
           cursors,
-          more: data.some((item) => item.sessions.length === PAGE_LIMIT && item.next !== undefined),
+          more: data.some((item) => item.sessions.length === T3_PAGE_LIMIT && item.next !== undefined),
           loading: false,
           failed: failure && data.length === 0,
         }
@@ -358,14 +362,14 @@ export function createT3SessionSource() {
     connections().forEach((item) => {
       const page = pages[pageKey(item.server, "active")]
 
-      if (page?.more && !page.loading) load(item, "active", page.cursor)
+      if (page?.more && !page.loading) load(item, "active", "more")
     })
 
   const loadMoreArchived = () =>
     connections().forEach((item) => {
       const page = pages[pageKey(item.server, "archived")]
 
-      if (page?.more && !page.loading) load(item, "archived", page.cursor)
+      if (page?.more && !page.loading) load(item, "archived", "more")
     })
 
   const loading = () =>
@@ -388,8 +392,9 @@ export function createT3SessionSource() {
 
   const retry = () =>
     connections().forEach((item) => {
-      if (pages[pageKey(item.server, "active")]?.failed) load(item, "active")
-      if (pages[pageKey(item.server, "archived")]?.failed) load(item, "archived")
+      if (pages[pageKey(item.server, "active")]?.failed) load(item, "active", "retry")
+
+      if (pages[pageKey(item.server, "archived")]?.failed) load(item, "archived", "retry")
     })
 
   return {

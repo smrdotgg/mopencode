@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "@playwright/test"
-import { SERVER, T0, sessionHref } from "../utils/app"
+import { expect, test, type Locator, type Page } from "@playwright/test"
+import { SERVER, T0, project, session, sessionHref } from "../utils/app"
+import { installSseTransport } from "../utils/sse-transport"
 import { mockWorkspace } from "../utils/workspace"
 
 // The permanent T3 session rail in the web/desktop sidebar. The suite mounts the real app on the Windows desktop
@@ -10,14 +11,34 @@ const sidebar = (page: Page) => page.locator('[data-component="t3-sidebar"]')
 
 const row = (page: Page, title: string) => sidebar(page).locator("[data-t3-row]").filter({ hasText: title })
 
-async function mount(page: Page, sessionID: string) {
+async function drag(page: Page, from: Locator, to: Locator) {
+  const source = await from.boundingBox()
+  const target = await to.boundingBox()
+
+  if (!source || !target) throw new Error("Drag endpoints are not measurable")
+
+  const x = source.x + 60
+  const fromY = source.y + source.height / 2
+  const toY = target.y + target.height / 2
+
+  await page.mouse.move(x, fromY)
+  await page.mouse.down()
+
+  for (let step = 1; step <= 12; step += 1)
+    await page.mouse.move(x, fromY + (toY - fromY) * (step / 12))
+
+  await page.mouse.up()
+}
+
+async function mount(page: Page, sessionID: string, expectRail = true) {
   await page.goto(
     `/e2e/utils/windows-menu.html?${new URLSearchParams({
       server: SERVER,
       path: sessionHref(sessionID, "sidecar"),
     })}`,
   )
-  await expect(sidebar(page)).toBeVisible()
+
+  if (expectRail) await expect(sidebar(page)).toBeVisible()
 }
 
 test("shows working, done, failed and settled sessions and searches titles", async ({ page }) => {
@@ -163,25 +184,24 @@ test("pins, snoozes and settles sessions, and keeps them across reloads", async 
       .locator('[data-shelf="settled"]')
       .getByRole("button", { name: /Settled/ }),
   ).toContainText("1")
-  expect(
-    (workspace.sessions.find((session) => session.id === "ses_t3_b")?.time as { archived?: number } | undefined)
-      ?.archived,
-  ).toBeDefined()
+  expect(workspace.sessions.find((session) => session.id === "ses_t3_b")?.time).toHaveProperty("archived")
 
   await page.reload()
   await expect(sidebar(page)).toBeVisible()
+
   const settled = sidebar(page)
     .locator('[data-shelf="settled"]')
     .getByRole("button", { name: /Settled/ })
+
   await expect(settled).toContainText("1")
   await settled.click()
   await row(page, "Beta session").hover()
   await row(page, "Beta session").getByRole("button", { name: "Session actions" }).click()
   await page.getByRole("menuitem", { name: "Un-settle", exact: true }).click()
   await expect(row(page, "Beta session")).toHaveAttribute("data-section", "active")
+  // SAFETY: the archive handler mutates this fixture's optional `time.archived`; no other shape is read here.
   expect(
-    (workspace.sessions.find((session) => session.id === "ses_t3_b")?.time as { archived?: number } | undefined)
-      ?.archived,
+    (workspace.sessions.find((session) => session.id === "ses_t3_b")?.time as { archived?: number } | undefined)?.archived,
   ).toBeUndefined()
 })
 
@@ -230,4 +250,432 @@ test("drags pinned rows into a saved order", async ({ page }) => {
   await expect
     .poll(() => page.evaluate(() => localStorage.getItem("opencode.global.dat:sidebar.recent") ?? ""))
     .toMatch(/ses_t3_a.*ses_t3_b/)
+})
+
+test("refreshing the rail after several pages loads page one for create, retry and reconnect", async ({ page }) => {
+  let failActiveRefresh = false
+  const listRequests: { archived: boolean; cursor?: string; search?: string }[] = []
+
+  const sessions = Array.from({ length: 130 }, (_, index) => ({
+    id: `ses_t3_page_${index}`,
+    title: `Page session ${index}`,
+    time: { created: T0 + index, updated: T0 + index },
+  }))
+
+  const transport = await installSseTransport(page, { server: SERVER })
+
+  const workspace = await mockWorkspace(page, {
+    name: "T3Pages",
+    sessions,
+    sessionListFailures: (input) => {
+      listRequests.push(input)
+
+      return failActiveRefresh && !input.archived && input.cursor === undefined
+    },
+    seed: {
+      tabs: [],
+      settings: { appearance: { tabLayout: "vertical" }, general: { sidebarOrganize: "sessions" } },
+    },
+  })
+
+  await mount(page, "ses_t3_page_129")
+  const connection = await transport.waitForConnection()
+  const rows = sidebar(page).locator("[data-t3-row]")
+  const more = sidebar(page).getByRole("button", { name: "Show more sessions", exact: true })
+
+  const loadAllPages = async (expected: number) => {
+    await more.click()
+    await expect(rows).toHaveCount(100)
+    await more.click()
+    await expect(rows).toHaveCount(expected)
+    await expect(more).toHaveCount(0)
+  }
+
+  await expect(rows).toHaveCount(50)
+  await loadAllPages(130)
+
+  const created = session({
+    id: "ses_t3_page_new",
+    title: "Fresh page session",
+    directory: workspace.directory,
+    created: T0 + 1000,
+  })
+
+  workspace.sessions.push(created)
+  await workspace.push([
+    {
+      id: "evt_t3_page_created",
+      created: T0 + 1000,
+      type: "session.created",
+      location: { directory: workspace.directory },
+      durable: { aggregateID: created.id, seq: 1, version: 1 },
+      data: {
+        sessionID: created.id,
+        projectID: workspace.projectID,
+        location: { directory: workspace.directory },
+        slug: created.slug,
+        version: created.version,
+      },
+    },
+  ])
+
+  // The refresh is page one (including the new row), not the cursor left by the last Show more.
+  await expect(rows).toHaveCount(50)
+  await expect(rows.first()).toContainText("Fresh page session")
+  await expect(rows.last()).toContainText("Page session 81")
+
+  // A failed first-page refresh keeps the long list; Try again asks for page one, not the old cursor.
+  await loadAllPages(131)
+  failActiveRefresh = true
+  await transport.disconnect()
+  const reconnected = await transport.waitForConnection({ after: connection.id })
+  await expect(sidebar(page).getByRole("button", { name: "Try again", exact: true })).toBeVisible()
+  await expect(rows).toHaveCount(131)
+  failActiveRefresh = false
+  await sidebar(page).getByRole("button", { name: "Try again", exact: true }).click()
+  await expect(rows).toHaveCount(50)
+
+  // A reconnect also refreshes page one after the list has grown past two pages.
+  await loadAllPages(131)
+  await transport.disconnect()
+  await transport.waitForConnection({ after: reconnected.id })
+  await expect(rows).toHaveCount(50)
+  await expect(rows.first()).toContainText("Fresh page session")
+})
+
+test("row hints, search traversal, title regeneration and Find in thread use the native actions", async ({ page }) => {
+  const workspace = await mockWorkspace(page, {
+    name: "T3Actions",
+    sessions: [
+      { id: "ses_t3_a", title: "Alpha session", time: { created: T0, updated: T0 + 10 } },
+      { id: "ses_t3_b", title: "Beta session", time: { created: T0, updated: T0 + 20 } },
+    ],
+    seed: {
+      tabs: [],
+      settings: { appearance: { tabLayout: "vertical" }, general: { sidebarOrganize: "sessions" } },
+    },
+  })
+
+  await mount(page, "ses_t3_a")
+  const rows = sidebar(page).locator("[data-t3-row]")
+
+  // Holding the platform modifier asks createSessionRowNavigation for its hints, and the row renders the number.
+  await page.keyboard.down("Control")
+  await expect(rows.first().locator("kbd")).toHaveText("1")
+  await page.keyboard.up("Control")
+  await expect(rows.first().locator("kbd")).toHaveCount(0)
+
+  const search = sidebar(page).getByRole("textbox", { name: "Search sessions" })
+  await search.fill("session")
+  await expect(rows).toHaveCount(2)
+
+  // ArrowUp wraps to the last result; ArrowDown from there returns to the first.
+  await search.press("ArrowUp")
+  await expect(rows.last()).toHaveAttribute("data-search-highlighted", "")
+  await search.click()
+  await search.press("ArrowDown")
+  await expect(rows.first()).toHaveAttribute("data-search-highlighted", "")
+  await search.fill("")
+  await expect(rows).toHaveCount(2)
+
+  const beta = row(page, "Beta session")
+  await beta.hover()
+  await beta.getByRole("button", { name: "Session actions" }).click()
+  await page.getByRole("menuitem", { name: "Find in thread", exact: true }).click()
+
+  const find = page.locator('[data-component="timeline-search-bar"]')
+  await expect(find).toBeVisible()
+  await expect(find.getByRole("searchbox")).toBeFocused()
+
+  await beta.hover()
+  await beta.getByRole("button", { name: "Session actions" }).click()
+  await page.getByRole("menuitem", { name: "Regenerate title", exact: true }).click()
+
+  // Regenerating is the native title regeneration request: an empty title asks the server to derive it again.
+  await expect.poll(() => workspace.sessions.find((item) => item.id === "ses_t3_b")?.title).toBe("")
+})
+
+test("settle Undo restores the arrangement, and a failed Undo stays Settled", async ({ page }) => {
+  let failUnarchive = false
+
+  const workspace = await mockWorkspace(page, {
+    name: "T3ArchiveUndo",
+    sessions: [
+      { id: "ses_t3_a", title: "Alpha session", time: { created: T0, updated: T0 + 10 } },
+      { id: "ses_t3_b", title: "Beta session", time: { created: T0, updated: T0 + 20 } },
+    ],
+    sessionUpdateFailure: ({ update }) => {
+      if (!failUnarchive || update.archived !== false) return
+      failUnarchive = false
+
+      return "The undo request failed"
+    },
+    seed: {
+      tabs: [],
+      settings: { appearance: { tabLayout: "vertical" }, general: { sidebarOrganize: "sessions" } },
+    },
+  })
+
+  await mount(page, "ses_t3_a")
+  const rows = sidebar(page).locator("[data-t3-row]")
+  const settled = sidebar(page).locator('[data-shelf="settled"]')
+
+  await settled.getByRole("button", { name: /Settled/ }).click()
+  await row(page, "Beta session").hover()
+  await row(page, "Beta session").getByRole("button", { name: "Pin", exact: true }).click()
+  await expect(rows.first()).toContainText("Beta session")
+
+  await row(page, "Beta session").hover()
+  await row(page, "Beta session").getByRole("button", { name: "Session actions" }).click()
+  await page.getByRole("menuitem", { name: "Settle", exact: true }).click()
+  await expect(row(page, "Beta session")).toHaveAttribute("data-section", "settled")
+  await page.locator('[data-testid^="toast-v2"]').filter({ hasText: "Settled" }).getByRole("button", { name: "Undo", exact: true }).click()
+
+  // A successful Undo restores the pin, not merely the Active section.
+  await expect(row(page, "Beta session")).toHaveAttribute("data-section", "pinned")
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem("opencode.global.dat:sidebar.recent") ?? ""))
+    .toContain("ses_t3_b")
+
+  // Settle again, then fail the Undo. The server stays archived, so the rail must stay Settled.
+  await row(page, "Beta session").hover()
+  await row(page, "Beta session").getByRole("button", { name: "Session actions" }).click()
+  await page.getByRole("menuitem", { name: "Settle", exact: true }).click()
+  await expect(row(page, "Beta session")).toHaveAttribute("data-section", "settled")
+  failUnarchive = true
+  await page.locator('[data-testid^="toast-v2"]').filter({ hasText: "Settled" }).getByRole("button", { name: "Undo", exact: true }).click()
+
+  await expect(row(page, "Beta session")).toHaveAttribute("data-section", "settled")
+  await expect(settled.getByRole("button", { name: /Settled/ })).toContainText("1")
+  expect(workspace.sessions.find((item) => item.id === "ses_t3_b")?.time).toHaveProperty("archived")
+})
+
+test("fresh settings mount the T3 rail", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "T3Fresh",
+    sessions: [{ id: "ses_t3_fresh", title: "Fresh settings session", time: { created: T0, updated: T0 } }],
+    freshLayout: true,
+    seed: { tabs: [] },
+  })
+
+  await mount(page, "ses_t3_fresh")
+  await expect(page.locator('[data-slot="vertical-tabs-sidebar"]')).toBeVisible()
+  await expect(sidebar(page)).toBeVisible()
+  await expect(row(page, "Fresh settings session")).toBeVisible()
+})
+
+test("the Tabs organization keeps the plain vertical tab strip without the T3 rail", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "T3Tabs",
+    sessions: [{ id: "ses_t3_tabs", title: "Plain tabs session", time: { created: T0, updated: T0 } }],
+    seed: {
+      tabs: [],
+      settings: { appearance: { tabLayout: "vertical" }, general: { sidebarOrganize: "tabs" } },
+    },
+  })
+
+  await mount(page, "ses_t3_tabs", false)
+  const nav = page.locator('[data-slot="vertical-tabs-sidebar"]')
+  await expect(nav).toBeVisible()
+  await expect(nav).toContainText("Plain tabs session")
+  await expect(page.locator('[data-slot="titlebar-tabs"]')).toHaveCount(0)
+  await expect(sidebar(page)).toHaveCount(0)
+})
+
+test("dropping files on a row attaches them to that session", async ({ page }) => {
+  const writes: { path: string; directory: string; body: string }[] = []
+
+  await mockWorkspace(page, {
+    name: "T3Drop",
+    sessions: [
+      { id: "ses_t3_a", title: "Alpha session", time: { created: T0, updated: T0 + 10 } },
+      { id: "ses_t3_b", title: "Beta session", time: { created: T0, updated: T0 + 20 } },
+    ],
+    onFileWrite: (write) => void writes.push(write),
+    seed: {
+      tabs: [],
+      settings: { appearance: { tabLayout: "vertical" }, general: { sidebarOrganize: "sessions" } },
+    },
+  })
+
+  await mount(page, "ses_t3_a")
+
+  const transfer = await page.evaluateHandle(() => {
+    const value = new DataTransfer()
+    value.items.add(new File(["sidebar drop"], "dropped.txt", { type: "text/plain" }))
+
+    return value
+  })
+
+  const beta = row(page, "Beta session")
+
+  await beta.dispatchEvent("dragover", { dataTransfer: transfer })
+  await beta.dispatchEvent("drop", { dataTransfer: transfer })
+
+  await expect(page.locator('[data-component="composer-attachments"]')).toContainText("dropped.txt")
+  await expect
+    .poll(() => writes)
+    .toEqual([
+      expect.objectContaining({
+        path: expect.stringMatching(/\/uploads\/[0-9a-f-]{36}\/dropped\.txt$/),
+        directory: "C:/OpenCode/T3Drop",
+        body: "sidebar drop",
+      }),
+    ])
+})
+
+test("drags rows between Pinned, Active, Settled and Snoozed", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "T3CrossDrag",
+    sessions: [
+      { id: "ses_t3_a", title: "Alpha session", time: { created: T0, updated: T0 + 10 } },
+      { id: "ses_t3_b", title: "Beta session", time: { created: T0, updated: T0 + 20 } },
+      { id: "ses_t3_c", title: "Gamma session", time: { created: T0, updated: T0 + 30 } },
+    ],
+    seed: {
+      tabs: [],
+      settings: { appearance: { tabLayout: "vertical" }, general: { sidebarOrganize: "sessions" } },
+    },
+  })
+
+  await mount(page, "ses_t3_a")
+  const beta = row(page, "Beta session")
+  const alpha = row(page, "Alpha session")
+  const gamma = row(page, "Gamma session")
+  const settled = sidebar(page).locator('[data-shelf="settled"]')
+  const snoozed = sidebar(page).locator('[data-shelf="snoozed"]')
+
+  // Pinned -> Active unpins.
+  await beta.hover()
+  await beta.getByRole("button", { name: "Pin", exact: true }).click()
+  await expect(beta).toHaveAttribute("data-section", "pinned")
+  await drag(page, beta, alpha)
+  await expect(beta).toHaveAttribute("data-section", "active")
+
+  // Active -> Pinned pins at the target.
+  await beta.hover()
+  await beta.getByRole("button", { name: "Pin", exact: true }).click()
+  await expect(beta).toHaveAttribute("data-section", "pinned")
+  await drag(page, gamma, beta)
+  await expect(gamma).toHaveAttribute("data-section", "pinned")
+
+  // Pinned -> Settled uses the native archive.
+  await drag(page, gamma, settled)
+  await expect(gamma).toHaveCount(0)
+  await expect(settled.getByRole("button", { name: /Settled/ })).toContainText("1")
+  await settled.getByRole("button", { name: /Settled/ }).click()
+  await expect(gamma).toHaveAttribute("data-section", "settled")
+
+  // Settled -> Active un-settles.
+  await drag(page, gamma, alpha)
+  await expect(gamma).toHaveAttribute("data-section", "active")
+
+  // Snoozed -> Active wakes.
+  await gamma.hover()
+  await gamma.getByRole("button", { name: "Snooze", exact: true }).click()
+  await page.getByRole("menuitem", { name: "In 1 hour" }).click()
+  await expect(snoozed.getByRole("button", { name: /Snoozed/ })).toContainText("1")
+  await snoozed.getByRole("button", { name: /Snoozed/ }).click()
+  await expect(gamma).toHaveAttribute("data-section", "snoozed")
+  await drag(page, gamma, alpha)
+  await expect(gamma).toHaveAttribute("data-section", "active")
+})
+
+test("a pending approval cannot be snoozed from hover or the row menu", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "T3ApprovalSnooze",
+    sessions: [{ id: "ses_t3_approval", title: "Approval session", time: { created: T0, updated: T0 } }],
+    sessionPermissions: {
+      ses_t3_approval: [
+        {
+          id: "permission_t3_approval",
+          sessionID: "ses_t3_approval",
+          action: "shell",
+          resources: ["rm -rf build"],
+          metadata: {},
+          save: [],
+        },
+      ],
+    },
+    seed: {
+      tabs: [],
+      settings: { appearance: { tabLayout: "vertical" }, general: { sidebarOrganize: "sessions" } },
+    },
+  })
+
+  await mount(page, "ses_t3_approval")
+  const approval = row(page, "Approval session")
+  await expect(approval).toHaveAttribute("data-status", "approval")
+
+  await approval.hover()
+  await expect(approval.getByRole("button", { name: "Snooze", exact: true })).toHaveCount(0)
+  await approval.getByRole("button", { name: "Session actions" }).click()
+  await expect(page.getByRole("menuitem", { name: "Snooze", exact: true })).toHaveAttribute("aria-disabled", "true")
+  await page.keyboard.press("Escape")
+
+  // The bulk triage menu also refuses to snooze a selected pending approval.
+  await approval.click({ modifiers: ["Control"] })
+  await expect(sidebar(page).locator('[data-component="t3-selection-bar"]').getByRole("button", { name: "Snooze" })).toBeDisabled()
+})
+
+test("modified click and shift range build a bulk triage selection", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "T3Bulk",
+    sessions: [
+      { id: "ses_t3_a", title: "Alpha session", time: { created: T0, updated: T0 + 10 } },
+      { id: "ses_t3_b", title: "Beta session", time: { created: T0, updated: T0 + 20 } },
+      { id: "ses_t3_c", title: "Gamma session", time: { created: T0, updated: T0 + 30 } },
+    ],
+    seed: {
+      tabs: [],
+      settings: { appearance: { tabLayout: "vertical" }, general: { sidebarOrganize: "sessions" } },
+    },
+  })
+
+  await mount(page, "ses_t3_a")
+  const rows = sidebar(page).locator("[data-t3-row]")
+  const bar = sidebar(page).locator('[data-component="t3-selection-bar"]')
+  const settled = sidebar(page).locator('[data-shelf="settled"]')
+
+  await rows.first().click({ modifiers: ["Control"] })
+  await rows.nth(2).click({ modifiers: ["Shift"] })
+  await expect(bar).toContainText("3 selected")
+  await expect(rows.first()).toHaveAttribute("data-selected", "")
+
+  await bar.getByRole("button", { name: "Settle", exact: true }).click()
+  await expect(settled.getByRole("button", { name: /Settled/ })).toContainText("3")
+  await settled.getByRole("button", { name: /Settled/ }).click()
+  await expect(sidebar(page).locator('[data-t3-row][data-section="settled"]')).toHaveCount(3)
+
+  await page.locator('[data-testid^="toast-v2"]').filter({ hasText: "Settled" }).getByRole("button", { name: "Undo" }).click()
+  await expect(sidebar(page).locator('[data-t3-row][data-section="active"]')).toHaveCount(3)
+})
+
+test("the project scope picker filters the rail to one project", async ({ page }) => {
+  const alphaProject = project({ id: "proj_alpha", directory: "C:/OpenCode/Alpha", name: "Alpha Project" })
+  const betaProject = project({ id: "proj_beta", directory: "C:/OpenCode/Beta", name: "Beta Project" })
+
+  await mockWorkspace(page, {
+    name: "T3Scope",
+    projects: [alphaProject, betaProject],
+    sessions: [
+      { id: "ses_t3_alpha", title: "Alpha scoped session", projectID: "proj_alpha", directory: "C:/OpenCode/Alpha", time: { created: T0, updated: T0 + 10 } },
+      { id: "ses_t3_beta", title: "Beta scoped session", projectID: "proj_beta", directory: "C:/OpenCode/Beta", time: { created: T0, updated: T0 + 20 } },
+    ],
+    seed: {
+      tabs: [],
+      settings: { appearance: { tabLayout: "vertical" }, general: { sidebarOrganize: "sessions" } },
+    },
+  })
+
+  await mount(page, "ses_t3_alpha")
+  const rows = sidebar(page).locator("[data-t3-row]")
+  await expect(rows).toHaveCount(2)
+
+  await sidebar(page).locator('[data-action="t3-project-scope"]').click()
+  await page.getByRole("menuitemcheckbox", { name: "Beta Project", exact: true }).click()
+
+  await expect(row(page, "Beta scoped session")).toBeVisible()
+  await expect(row(page, "Alpha scoped session")).toHaveCount(0)
+  await expect(sidebar(page).locator('[data-action="t3-project-scope"]')).toContainText("Beta Project")
 })

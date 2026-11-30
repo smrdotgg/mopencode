@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   activeOrderKeyBetween,
+  canSnooze,
   customSnoozeUntil,
   impliedActiveOrderKey,
   moveActiveOrder,
@@ -67,6 +68,13 @@ describe("snooze", () => {
     expect(t3Snoozed({ status: "failed", meta: { snoozedUntil: NOW + 60_000, snoozedFailed: false }, now: NOW })).toBe(
       false,
     )
+  })
+
+  test("does not snooze a pending approval or a running turn, but allows a question", () => {
+    expect(canSnooze("approval")).toBe(false)
+    expect(canSnooze("working")).toBe(false)
+    expect(canSnooze("input")).toBe(true)
+    expect(canSnooze("ready")).toBe(true)
   })
 
   test("woke stays until the row is visited", () => {
@@ -140,6 +148,7 @@ describe("sections", () => {
       row("b", {}, { updated: NOW - 1 }),
       row("c", {}, { updated: NOW - 2 }),
     ]
+
     const order = new Map([
       ["b", 0],
       ["c", 1],
@@ -188,6 +197,7 @@ describe("sections", () => {
 
   test("working rows leave the shelf at once for a request or failure", () => {
     const previous = new Map([["a", { working: true }]])
+
     const observed = observeWorking({
       previous,
       observations: [{ key: "a", working: false, actionable: true, excluded: false }],
@@ -199,6 +209,7 @@ describe("sections", () => {
 
   test("working rows keep a two-second grace, then return to the top of Active", () => {
     const previous = new Map([["a", { working: true }]])
+
     const first = observeWorking({
       previous,
       observations: [{ key: "a", working: false, actionable: false, excluded: false }],
@@ -244,6 +255,7 @@ describe("manual order", () => {
       row("b", { activeOrderKey: "d" }),
       row("c", { activeOrderKey: "f" }),
     ]
+
     const moved = moveActiveOrder(rows, rows[2]!.input.key, -1)
 
     expect(moved?.key).toBe(rows[2]!.input.key)

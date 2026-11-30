@@ -110,6 +110,8 @@ export interface MockServerConfig {
   sessionPermissions?: Record<string, unknown[]>
   // Returning true fails the next `/api/permission/request` listing with a 500.
   permissionListFailures?: () => boolean
+  // Returning true fails the next matching session list with a 500, so a test can fail one rail refresh and retry it.
+  sessionListFailures?: (input: { archived: boolean; cursor?: string; search?: string }) => boolean
   // Without it, permission replies answer 501 MockUnsupported.
   onPermissionReply?: (input: { sessionID: string; permissionID: string; body: unknown }) => void
   forms?: unknown[] | (() => unknown[])
@@ -150,6 +152,9 @@ export interface MockServerConfig {
   onSessionCreate?: (body: Schema.JsonObject, attempt: number) => void | MockAnswer | Promise<void | MockAnswer>
   // Title of created sessions (default: the request's title, else "New session").
   createdSessionTitle?: string
+  // Return a message to reject PATCH /api/session/:id with a 400 before any state changes. Runs for every update, so a
+  // test can fail one queued Undo while an earlier Settle stays applied.
+  sessionUpdateFailure?: (input: { sessionID: string; update: { title?: string; archived?: boolean } }) => string | undefined
   // Slash commands served by `/api/command`.
   commands?: unknown[] | ((directory: string) => unknown[])
   // Records POST /api/session/:id/command (204). Without it, commands answer 501 MockUnsupported.
@@ -1254,6 +1259,16 @@ function mockHandlers(
             })),
           ),
         sessionList: (ctx) => {
+          if (
+            config.sessionListFailures?.({
+              archived: ctx.query.archived === "true",
+              cursor: ctx.query.cursor,
+              search: ctx.query.search,
+            })
+          ) {
+            return Effect.fail(new MockInternal({ message: "Session list failed" }))
+          }
+
           const sessions = config.sessions
             .filter(
               (session) =>
@@ -1467,31 +1482,36 @@ function mockHandlers(
           }).pipe(Effect.andThen(noContent))
         },
         sessionRename: (ctx) =>
-          Effect.sync(() => {
+          Effect.suspend(() => {
             const update = Option.getOrUndefined(decodeSessionUpdate(ctx.payload))
 
             const session = config.sessions.find((item) => item.id === ctx.params.sessionID)
+            const rejected = update && config.sessionUpdateFailure?.({ sessionID: ctx.params.sessionID, update })
 
-            if (!session || !update) return
+            if (rejected) return Effect.fail(new MockBadRequest({ message: rejected }))
 
-            if (update.title !== undefined) session.title = update.title
+            if (!session || !update) return Effect.sync(() => undefined)
 
-            if (update.archived !== undefined) {
-              const archived = update.archived ? Date.now() : undefined
+            return Effect.sync(() => {
+              if (update.title !== undefined) session.title = update.title
 
-              session.time = { ...currentSession(session, config.directory).time, archived }
-              // Like the server, so sessions the client already loaded change section too.
-              state.emit([
-                {
-                  id: `evt_${update.archived ? "archived" : "unarchived"}_${session.id}_${archived ?? Date.now()}`,
-                  created: archived ?? Date.now(),
-                  type: update.archived ? "session.archived" : "session.unarchived",
-                  durable: { aggregateID: session.id, seq: 1, version: 1 },
-                  location: { directory: requestDirectory(config, ctx.request) },
-                  data: { sessionID: session.id },
-                },
-              ])
-            }
+              if (update.archived !== undefined) {
+                const archived = update.archived ? Date.now() : undefined
+
+                session.time = { ...currentSession(session, config.directory).time, archived }
+                // Like the server, so sessions the client already loaded change section too.
+                state.emit([
+                  {
+                    id: `evt_${update.archived ? "archived" : "unarchived"}_${session.id}_${archived ?? Date.now()}`,
+                    created: archived ?? Date.now(),
+                    type: update.archived ? "session.archived" : "session.unarchived",
+                    durable: { aggregateID: session.id, seq: 1, version: 1 },
+                    location: { directory: requestDirectory(config, ctx.request) },
+                    data: { sessionID: session.id },
+                  },
+                ])
+              }
+            })
           }).pipe(Effect.andThen(noContent)),
         sessionCommand: (ctx) => {
           const recordCommand = config.onCommand

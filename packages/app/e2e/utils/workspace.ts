@@ -26,6 +26,8 @@ export type WorkspaceInput = Partial<Omit<MockServerConfig, "directory" | "proje
   sessions?: (Partial<Parameters<typeof session>[0]> & { id: string })[]
   // Merged over the default seed: the project used before, and a tab for every session.
   seed?: SeedInput
+  /** Keep the product's fresh layout instead of the harness's historical horizontal side-tab default. */
+  freshLayout?: boolean
 }
 
 // One project with sessions on the default mock server, plus the storage a returning user would have.
@@ -47,10 +49,15 @@ export async function mockWorkspace(page: Page, input: WorkspaceInput) {
     sessions,
   })
 
+  const settings = input.freshLayout
+    ? input.seed?.settings
+    : { appearance: { tabLayout: "horizontal" }, ...input.seed?.settings }
+
   await seed(page, {
     usedProjects: { local: [projectID] },
     tabs: sessions.map((item) => item.id),
     ...input.seed,
+    settings,
   })
 
   return { server: SERVER, directory, projectID, sessions, persistentPty: mock.persistentPty, push: mock.push }

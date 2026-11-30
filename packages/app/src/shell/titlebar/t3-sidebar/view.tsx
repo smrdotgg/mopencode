@@ -1,9 +1,8 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from "solid-js"
+import { Portal } from "solid-js/web"
+import { createStore } from "solid-js/store"
 import { Key } from "@solid-primitives/keyed"
-import { Accessibility, Feedback, PointerActivationConstraints } from "@dnd-kit/dom"
-import { RestrictToVerticalAxis } from "@dnd-kit/abstract/modifiers"
-import { DragDropProvider, PointerSensor } from "@dnd-kit/solid"
-import { isSortable, useSortable } from "@dnd-kit/solid/sortable"
+import { createEventListener } from "@solid-primitives/event-listener"
 import { ActivityRing } from "@opencode/ui/activity-ring"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
@@ -17,7 +16,7 @@ import { TextInput } from "@opencode/ui/text-input"
 import { writeClipboard } from "@opencode/session-ui/copy"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useLanguage } from "@/runtime/i18n/language"
-import { ServerConnection } from "@/runtime/server/registry"
+import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
 import { createSessionRowNavigation } from "@/shell/titlebar/tab-strip"
 import { sessionTabTitle } from "@/shell/titlebar/tab-title"
@@ -25,12 +24,14 @@ import { DeleteSessionDialog } from "@/shell/titlebar/recent-sessions"
 import { RenameDialog } from "@/shell/titlebar/project-session-row"
 import { createSessionPins } from "@/shell/titlebar/sidebar-pins"
 import { notifySessionTabsRemoved } from "@/shell/titlebar/session-events"
-import { splitRecentSessionKey } from "@/shell/titlebar/recent-sessions-model"
+import { recentSessionKey, splitRecentSessionKey } from "@/shell/titlebar/recent-sessions-model"
 import { ProjectIcon } from "@/shell/layout/project-icon"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
 import { sessionTreeIDs } from "@/session/requests/session-request-tree"
+import { findInThread } from "@/session/find-intent"
 import { createDraftComposerState } from "@/composer/state"
+import { createTabComposerState } from "@/composer/persistence"
 import { isAttachment } from "@/composer/prompt-parts"
 import { showToast } from "@/shell/notifications/toast"
 import { setSidebarUnread } from "@/shell/sidebar-peek"
@@ -38,9 +39,13 @@ import { createProjectSessionActions } from "@/shell/tabs/project-sessions"
 import { useLayout } from "@/shell/state/layout"
 import { tabKey, useTabs, type DraftTab, type Tab } from "@/shell/tabs/tabs"
 import { arrayMove } from "@/runtime/array-move"
+import { base64Encode } from "@opencode/util/encode"
+import { uuid } from "@opencode/util/uuid"
+import { createApiForServer } from "@/runtime/server/api"
 import {
   activeOrderKeyBetween,
   activeOrderKeyOf,
+  canSnooze,
   customSnoozeUntil,
   localDate,
   localTime,
@@ -53,6 +58,7 @@ import {
   t3Row,
   visibleShelfRows,
   type T3Row,
+  type T3RowStatus,
   type T3Shelf,
   type T3Status,
   type T3WorkingState,
@@ -60,6 +66,8 @@ import {
 import { createT3SessionSource, type T3Entry } from "./source"
 import { createT3State } from "./state"
 import { useT3Status } from "./status"
+import { archiveFailed, archiveObserved, archiveSucceeded, createArchiveState, requestArchive, type T3ArchiveState } from "./archive-state"
+import type { T3Arrangement, T3PinArrangement } from "./arrangement"
 import "./t3-sidebar.css"
 
 const SETTLED_INITIAL = 10
@@ -87,10 +95,24 @@ const STATUS_DOT: Record<"approval" | "input" | "failed" | "done", string> = {
   done: "bg-v2-state-fg-success",
 }
 
+function statusDot(status: T3RowStatus) {
+  switch (status) {
+    case "approval":
+      return STATUS_DOT.approval
+    case "input":
+      return STATUS_DOT.input
+    case "failed":
+      return STATUS_DOT.failed
+    case "done":
+      return STATUS_DOT.done
+  }
+}
+
 export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: () => void }) {
   const language = useLanguage()
   const platform = usePlatform()
   const global = useGlobal()
+  const servers = useServers()
   const tabs = useTabs()
   const layout = useLayout()
   const dialog = useDialog()
@@ -101,6 +123,7 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
   const projectSessions = createProjectSessionActions()
 
   const [searchQuery, setSearchQuery] = createSignal("")
+  const [searchIndex, setSearchIndex] = createSignal(-1)
   const [settledLimit, setSettledLimit] = createSignal(SETTLED_INITIAL)
   const [clock, setClock] = createSignal(Date.now())
   const [workingStates, setWorkingStates] = createSignal(new Map<string, T3WorkingState>())
@@ -110,11 +133,13 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
   onCleanup(() => clearInterval(clockTimer))
 
   createEffect(on(searchQuery, (query) => source.search(query), { defer: true }))
+  createEffect(on(searchQuery, () => setSearchIndex(-1)))
 
   const pinnedLoads = new Map<string, unknown>()
 
   // Archive and un-archive from the same row queue in order, so a fast Undo cannot reach the server first.
   const archiveRequests = new Map<string, Promise<unknown>>()
+  const archiveStates = new Map<string, T3ArchiveState>()
 
   // Pinned sessions outside the first page still need their info; load them once per server context.
   createEffect(() => {
@@ -126,6 +151,7 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
       const ctx = global.serverCtx(ServerConnection.Key.make(pin.server))
 
       if (!ctx || ctx.sdk.connection.status() !== "connected") return
+
       if (ctx.data.session.get(pin.sessionID) || pinnedLoads.get(key) === ctx) return
 
       pinnedLoads.set(key, ctx)
@@ -185,14 +211,45 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
     })
   })
 
+  const projectOptions = createMemo(() => {
+    const projects = new Map<string, { id: string; label: string }>()
+
+    source.connections().forEach((item) => {
+      item.ctx.projects.list().forEach((project) => {
+        if (!projects.has(project.id)) projects.set(project.id, { id: project.id, label: displayName(project) })
+      })
+    })
+
+    return [...projects.values()].toSorted((left, right) => left.label.localeCompare(right.label))
+  })
+
+  const inScope = (entry: T3Entry) => {
+    const scope = state.scope()
+
+    return scope.length === 0 || scope.includes(entry.session.projectID)
+  }
+
+  const scopeLabel = () => {
+    const scope = state.scope()
+
+    if (scope.length === 0) return language.t("sidebar.t3.scope.all")
+
+    if (scope.length === 1)
+      return projectOptions().find((project) => project.id === scope[0])?.label ?? language.t("sidebar.t3.scope.one")
+
+    return language.plural("sidebar.t3.scope.count", scope.length)
+  }
+
   // A plain function, not a memo: it is read by other memos and the search list, so a memo here only added a layer
   // that could hold a stale or empty value while the search results changed.
   const visibleEntries = () => {
-    if (!searching()) return allEntries()
+    const scoped = allEntries().filter(inScope)
+
+    if (!searching()) return scoped
 
     const seen = new Set<string>()
 
-    return [...allEntries(), ...searchEntries()].filter((entry) => {
+    return [...scoped, ...searchEntries().filter(inScope)].filter((entry) => {
       if (seen.has(entry.key)) return false
       seen.add(entry.key)
 
@@ -268,6 +325,7 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
   createEffect(() => {
     const now = clock()
     const current = rows()
+
     const observations = current.map((row) => {
       const entry = entryByKey().get(row.input.key)
 
@@ -404,6 +462,18 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
         if (state.snoozeOf(key)) state.raise(key)
       }
 
+      onCleanup(
+        item.ctx.data.on("session.archived", (event) => {
+          const key = `${item.server}\u0000${event.data.sessionID}`
+          archiveStates.set(key, archiveObserved(archiveStates.get(key) ?? createArchiveState(true), true))
+        }),
+      )
+      onCleanup(
+        item.ctx.data.on("session.unarchived", (event) => {
+          const key = `${item.server}\u0000${event.data.sessionID}`
+          archiveStates.set(key, archiveObserved(archiveStates.get(key) ?? createArchiveState(false), false))
+        }),
+      )
       onCleanup(item.ctx.data.on("session.execution.failed", (event) => raise(event.data.sessionID)))
       onCleanup(
         item.ctx.data.on("session.inbox.enqueued", (event) => {
@@ -475,19 +545,58 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
     showUndo(language.t("sidebar.t3.toast.unpinned"), () => pins.restore(snapshot))
   }
 
-  const archive = (entry: T3Entry, archived: boolean) => {
-    const previousPinned = pinned(entry)
-    const previousSnooze = state.snoozeOf(entry.key)
-    const previousArchived = entry.session.time.archived
+  const archiveStateOf = (entry: T3Entry) =>
+    archiveStates.get(entry.key) ?? createArchiveState(entry.session.time.archived !== undefined)
 
-    const rememberArchived = (at: number | undefined) =>
-      entry.ctx.data.session.remember({
-        ...entry.session,
-        time: { ...entry.session.time, archived: at },
-      })
+  const applyPinArrangement = (entry: T3Entry, arrangement: T3PinArrangement) => {
+    const identity = pins.identity(entry.server, entry.session.id)
 
-    // T3 moves the row at once; the server call follows. A failure restores the row and its arrangement.
-    rememberArchived(archived ? Date.now() : undefined)
+    const keys = [...pins.keys()].filter((key) => {
+      const pin = splitRecentSessionKey(key)
+
+      return !pin || pins.identity(pin.server, pin.sessionID) !== identity
+    })
+
+    if (!arrangement.pinned) return pins.unpin(entry.server, entry.session.id)
+
+    keys.splice(Math.min(Math.max(arrangement.pinIndex, 0), keys.length), 0, recentSessionKey(entry.server, entry.session.id))
+    pins.restore(keys)
+  }
+
+  const arrangementOf = (entry: T3Entry): T3Arrangement => {
+    const index = pinIndex(entry)
+
+    return {
+      pin: { pinned: index !== undefined, pinIndex: index ?? -1 },
+      local: {
+        activeOrderKey: state.state.activeOrder[entry.key],
+        unsettledAt: state.state.unsettled[entry.key],
+        snooze: state.snoozeOf(entry.key),
+        wokeAt: state.state.woke[entry.key],
+      },
+    }
+  }
+
+  const applyArrangement = (entry: T3Entry, arrangement: T3Arrangement) => {
+    applyPinArrangement(entry, arrangement.pin)
+    state.restoreArrangement(entry.key, arrangement.local)
+  }
+
+  const rememberArchived = (entry: T3Entry, at: number | undefined) =>
+    entry.ctx.data.session.remember({
+      ...entry.session,
+      time: { ...entry.session.time, archived: at },
+    })
+
+  const archive = (
+    entry: T3Entry,
+    archived: boolean,
+    options: { after?: T3Arrangement; silent?: boolean } = {},
+  ) => {
+    const before = arrangementOf(entry)
+
+    // T3 moves the row at once; the server call follows. The coordinator decides what a late result may still apply.
+    rememberArchived(entry, archived ? Date.now() : undefined)
     source.setArchived(entry, archived)
 
     if (archived) {
@@ -502,48 +611,63 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
       state.unsettle(entry.key)
     }
 
-    const undo = () => {
-      archive(entry, !archived)
+    const after = options.after ?? arrangementOf(entry)
+    const requested = requestArchive(archiveStateOf(entry), archived, before, after)
+    archiveStates.set(entry.key, requested.state)
+    const id = requested.operation.id
 
-      if (archived) {
-        if (previousPinned) pins.pinTop(entry.server, entry.session.id)
-        if (previousSnooze) state.setSnooze(entry.key, previousSnooze)
-      }
-    }
+    const undo = () => archive(entry, !archived, { after: before, silent: true })
 
-    showUndo(language.t(archived ? "sidebar.t3.toast.settled" : "sidebar.t3.toast.unsettled"), undo)
+    if (!options.silent) showUndo(language.t(archived ? "sidebar.t3.toast.settled" : "sidebar.t3.toast.unsettled"), undo)
 
     const previousRequest = archiveRequests.get(entry.key) ?? Promise.resolve()
+
     const request = previousRequest.then(
       () => entry.ctx.sdk.api.session.update({ sessionID: entry.session.id, archived }),
       () => entry.ctx.sdk.api.session.update({ sessionID: entry.session.id, archived }),
     )
+
     archiveRequests.set(entry.key, request)
+
     const cleanup = () => {
       if (archiveRequests.get(entry.key) === request) archiveRequests.delete(entry.key)
     }
+
     request.then(cleanup, cleanup)
 
     void request.then(
-      () => undefined,
       () => {
-        rememberArchived(previousArchived)
-        source.setArchived(
-          { ...entry, session: { ...entry.session, time: { ...entry.session.time, archived: previousArchived } } },
-          previousArchived !== undefined,
+        const result = archiveSucceeded(archiveStates.get(entry.key) ?? requested.state, id)
+        archiveStates.set(entry.key, result.state)
+        result.effects.forEach((effect) => applyArrangement(entry, effect.arrangement))
+      },
+      () => {
+        void entry.ctx.sdk.api.session.get({ sessionID: entry.session.id }).then(
+          (response) => reconcileFailedArchive(entry, id, response.time.archived !== undefined, requested.state),
+          () => reconcileFailedArchive(entry, id, (archiveStates.get(entry.key) ?? requested.state).confirmed, requested.state),
         )
-
-        if (archived) {
-          if (previousPinned) pins.pinTop(entry.server, entry.session.id)
-          if (previousSnooze) state.setSnooze(entry.key, previousSnooze)
-        }
-
-        showToast({
-          title: language.t("common.requestFailed"),
-          description: language.t(archived ? "sidebar.t3.toast.settleFailed" : "sidebar.t3.toast.unsettleFailed"),
-        })
       },
     )
+
+    return undo
+  }
+
+  function reconcileFailedArchive(entry: T3Entry, id: number, serverArchived: boolean, fallback: T3ArchiveState) {
+    const result = archiveFailed(archiveStates.get(entry.key) ?? fallback, id, serverArchived)
+    archiveStates.set(entry.key, result.state)
+
+    result.effects.forEach((effect) => {
+      rememberArchived(entry, effect.archived ? Date.now() : undefined)
+      source.setArchived(entry, effect.archived)
+      applyArrangement(entry, effect.arrangement)
+    })
+
+    showToast({
+      title: language.t("common.requestFailed"),
+      description: language.t(
+        serverArchived ? "sidebar.t3.toast.settleFailed" : "sidebar.t3.toast.unsettleFailed",
+      ),
+    })
   }
 
   const dismissWoke = (entry: T3Entry) => state.dismissWoke(entry.key)
@@ -551,11 +675,13 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
   const movePin = (entry: T3Entry, direction: -1 | 1) => {
     const keys = [...pins.keys()]
     const identity = pins.identity(entry.server, entry.session.id)
+
     const index = keys.findIndex((key) => {
       const pin = splitRecentSessionKey(key)
 
       return !!pin && pins.identity(pin.server, pin.sessionID) === identity
     })
+
     const target = index + direction
 
     if (index === -1 || target < 0 || target >= keys.length) return
@@ -587,9 +713,9 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
 
       return entry ? pinKeyOf(entry) : undefined
     }
+
     const visible = current.flatMap((key) => raw(key) ?? [])
     const ordered = next.flatMap((key) => raw(key) ?? [])
-
     pins.reorder(visible, ordered)
   }
 
@@ -603,12 +729,14 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
 
       return row ? [row] : []
     })
+
     const index = ordered.findIndex((row) => row.input.key === moved)
 
     if (index === -1) return
 
     const before = ordered[index - 1]
     const after = ordered[index + 1]
+
     const orderKey = activeOrderKeyBetween(
       before ? activeOrderKeyOf(before) : null,
       after ? activeOrderKeyOf(after) : null,
@@ -620,6 +748,7 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
   const canMovePin = (entry: T3Entry, direction: -1 | 1) => {
     const keys = pins.keys()
     const identity = pins.identity(entry.server, entry.session.id)
+
     const index = keys.findIndex((key) => {
       const pin = splitRecentSessionKey(key)
 
@@ -676,6 +805,7 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
   const copyPath = async (entry: T3Entry) => {
     const project = entry.ctx.projects.forSession(entry.session)
     const path = project?.worktree ?? entry.session.location.directory
+
     const written = platform.writeClipboardText
       ? await platform.writeClipboardText(path).then(
           () => true,
@@ -752,9 +882,51 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
     ]
   })
 
+  const [selection, setSelection] = createStore<{ keys: string[]; anchor?: string; sweeping: boolean }>({
+    keys: [],
+    anchor: undefined,
+    sweeping: false,
+  })
+
+  const selected = (key: string) => selection.keys.includes(key)
+
+  const selectedEntries = createMemo(() =>
+    selection.keys.flatMap((key) => {
+      const entry = entryByKey().get(key)
+
+      return entry ? [entry] : []
+    }),
+  )
+
+  const selectRange = (key: string) => {
+    const keys = navKeys()
+    const anchor = selection.anchor ?? key
+    const from = keys.indexOf(anchor)
+    const to = keys.indexOf(key)
+
+    if (from === -1 || to === -1) return setSelection({ keys: [key], anchor: key })
+
+    setSelection({
+      keys: keys.slice(Math.min(from, to), Math.max(from, to) + 1),
+      anchor,
+      sweeping: selection.sweeping,
+    })
+  }
+
+  const toggleSelected = (key: string) =>
+    setSelection({
+      keys: selected(key) ? selection.keys.filter((item) => item !== key) : [...selection.keys, key],
+      anchor: key,
+      sweeping: false,
+    })
+
+  const clearSelection = () => setSelection({ keys: [], anchor: undefined, sweeping: false })
+
+  createEventListener(window, "pointerup", () => setSelection("sweeping", false))
+
   const rowRefs = new Map<string, HTMLElement>()
 
-  createSessionRowNavigation({
+  const hints = createSessionRowNavigation({
     keys: navKeys,
     current: routeKey,
     unread: (key) => {
@@ -773,7 +945,383 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
     },
   })
 
-  function SessionRow(input: { rowKey: string; section: "pinned" | "active" | "working" | "snoozed" | "settled" }) {
+  const navIndex = createMemo(() => new Map(navKeys().map((key, index) => [key, index] as const)))
+
+  const shortcutOf = (key: string) => {
+    const index = navIndex().get(key)
+
+    return hints() && index !== undefined && index < 9 ? index + 1 : undefined
+  }
+
+  const bulkPin = () => {
+    const entries = selectedEntries().filter((entry) => entry.session.time.archived === undefined)
+    const snapshot = [...pins.keys()]
+
+    entries.forEach((entry) => pins.pinTop(entry.server, entry.session.id))
+    showUndo(language.t("sidebar.t3.toast.pinned"), () => pins.restore(snapshot))
+    clearSelection()
+  }
+
+  const bulkSettle = () => {
+    const entries = selectedEntries().filter((entry) => entry.session.time.archived === undefined)
+    const undos = entries.map((entry) => archive(entry, true, { silent: true }))
+
+    if (undos.length > 0)
+      showUndo(language.plural("sidebar.t3.selection.settled", undos.length), () => {
+        ;[...undos].reverse().forEach((undo) => undo())
+      })
+    clearSelection()
+  }
+
+  const snoozeableSelectedEntries = () =>
+    selectedEntries().filter((entry) => {
+      if (entry.session.time.archived !== undefined) return false
+
+      const status = statusById().get(entry.key)?.status ?? "ready"
+
+      return canSnooze(status)
+    })
+
+  const bulkSnooze = (until: number) => {
+    const entries = snoozeableSelectedEntries()
+    const previous = entries.map((entry) => [entry.key, state.snoozeOf(entry.key)] as const)
+
+    entries.forEach((entry) => {
+      const status = statusById().get(entry.key)
+
+      state.snooze(
+        entry.key,
+        until,
+        status?.requests.form ? [status.requests.form.id] : [],
+        status?.status === "failed",
+      )
+    })
+
+    if (entries.length > 0)
+      showUndo(language.plural("sidebar.t3.selection.snoozed", entries.length), () =>
+        previous.forEach(([key, snooze]) => (snooze ? state.setSnooze(key, snooze) : state.wake(key))),
+      )
+    clearSelection()
+  }
+
+  const bulkCustomSnooze = () => {
+    if (snoozeableSelectedEntries().length === 0) return
+
+    void dialog.show(() => (
+      <CustomSnoozeDialog
+        onPick={(until) => {
+          dialog.close()
+          bulkSnooze(until)
+        }}
+      />
+    ))
+  }
+
+  const bulkWake = () => {
+    const entries = selectedEntries().filter((entry) => state.snoozeOf(entry.key) !== undefined)
+    const previous = entries.map((entry) => [entry.key, state.snoozeOf(entry.key)] as const)
+
+    entries.forEach((entry) => state.wake(entry.key))
+
+    if (entries.length > 0)
+      showUndo(language.plural("sidebar.t3.selection.woke", entries.length), () =>
+        previous.forEach(([key, snooze]) => snooze && state.setSnooze(key, snooze)),
+      )
+    clearSelection()
+  }
+
+  const bulkRead = () => {
+    selectedEntries().forEach(markRead)
+    clearSelection()
+  }
+
+  const [regenerating, setRegenerating] = createStore<Record<string, boolean>>({})
+
+  const [dragSource, setDragSource] = createSignal<string>()
+  const [dragTarget, setDragTarget] = createSignal<string>()
+  const [fileTarget, setFileTarget] = createSignal<string>()
+  const dragging = () => dragSource() !== undefined
+  let pendingDrag: { key: string; x: number; y: number } | undefined
+  let suppressClick = false
+
+  createEventListener(window, "pointermove", (event) => {
+    if (!pendingDrag) return
+    const source = dragSource()
+
+    if (!source) {
+      if (Math.hypot(event.clientX - pendingDrag.x, event.clientY - pendingDrag.y) < 4) return
+      setDragSource(pendingDrag.key)
+      document.documentElement.dataset.t3Dragging = ""
+    }
+
+    setDragTarget(dropTargetAt({ x: event.clientX, y: event.clientY }, dragSource() ?? pendingDrag.key))
+  })
+
+  createEventListener(window, "pointerup", (event) => {
+    const source = dragSource()
+    const target = source ? dropTargetAt({ x: event.clientX, y: event.clientY }, source) : undefined
+
+    pendingDrag = undefined
+    setDragSource(undefined)
+    setDragTarget(undefined)
+    delete document.documentElement.dataset.t3Dragging
+
+    if (!source || !target) return
+    suppressClick = true
+    queueMicrotask(() => (suppressClick = false))
+    finishDrag(source, target)
+  })
+
+  const sectionByKey = createMemo(
+    () =>
+      new Map(
+        [
+          ...pinnedKeys().map((key) => [key, "pinned"] as const),
+          ...activeKeys().map((key) => [key, "active"] as const),
+          ...workingVisibleKeys().map((key) => [key, "working"] as const),
+          ...snoozedVisibleKeys().map((key) => [key, "snoozed"] as const),
+          ...settledVisibleKeys().map((key) => [key, "settled"] as const),
+        ],
+      ),
+  )
+
+  const activeDropIndex = (keys: readonly string[], zone: string | undefined, target: string) => {
+    if (zone === "active") return 0
+
+    if (zone === "active-end") return keys.length
+
+    return keys.indexOf(target)
+  }
+
+  // dnd-kit reports the source as the target when the dragged row stays under the pointer, so the drop uses the pointer
+  // stack and skips the source. This also makes the zero-height boundaries usable while a drag is active.
+  const dropTargetAt = (point: { x: number; y: number }, source: string) => {
+    const elements = document.elementsFromPoint(point.x, point.y)
+
+    for (const element of elements) {
+      const row = element.closest<HTMLElement>("[data-t3-row]")
+      const id = row?.dataset.t3Row
+
+      if (id && id !== source) return id
+
+      const zone = element.closest<HTMLElement>("[data-t3-dropzone]")?.dataset.t3Dropzone
+
+      if (zone) return zone
+
+      if (element.closest('[data-shelf="settled"]')) return "zone:settled"
+    }
+  }
+
+  const pinAt = (entry: T3Entry, index: number) => {
+    const snapshot = [...pins.keys()]
+    const identity = pins.identity(entry.server, entry.session.id)
+
+    const keys = snapshot.filter((key) => {
+      const pin = splitRecentSessionKey(key)
+
+      return !pin || pins.identity(pin.server, pin.sessionID) !== identity
+    })
+
+    keys.splice(Math.min(Math.max(index, 0), keys.length), 0, recentSessionKey(entry.server, entry.session.id))
+    pins.restore(keys)
+    showUndo(language.t("sidebar.t3.toast.pinned"), () => pins.restore(snapshot))
+  }
+
+  const moveToActive = (entry: T3Entry, index: number) => {
+    const source = sectionByKey().get(entry.key)
+
+    if (source === "pinned") unpin(entry)
+    else if (source === "settled") unsettle(entry)
+    else if (source === "snoozed") wake(entry)
+
+    if (state.workingShelf()) return
+
+    const keys = activeKeys().filter((key) => key !== entry.key)
+    const ordered = [...keys]
+    ordered.splice(Math.min(Math.max(index, 0), ordered.length), 0, entry.key)
+    moveActiveTo(activeKeys(), ordered)
+  }
+
+  function finishDrag(source: string, target: string) {
+    const entry = entryByKey().get(source)
+    const from = sectionByKey().get(source)
+
+    if (!entry || !from || from === "working") return
+
+    const zone = target.startsWith("zone:") ? target.slice("zone:".length) : undefined
+    const to = zone ? (zone.startsWith("active") ? "active" : zone) : sectionByKey().get(target)
+
+    if (to !== "pinned" && to !== "active" && to !== "settled") return
+
+    applyDrop(entry, from, to, zone, target, source)
+  }
+
+  function applyDrop(
+    entry: T3Entry,
+    from: "pinned" | "active" | "working" | "snoozed" | "settled",
+    to: "pinned" | "active" | "settled",
+    zone: string | undefined,
+    target: string,
+    source: string,
+  ) {
+    if (to === "pinned") {
+      if (from === "pinned") {
+        const keys = pinnedKeys()
+        const index = zone === "pinned" ? 0 : keys.indexOf(target)
+
+        if (index !== -1) movePinnedTo(keys, arrayMove([...keys], keys.indexOf(source), index))
+
+        return
+      }
+
+      const index = zone === "pinned" ? 0 : pinnedKeys().indexOf(target)
+
+      return pinAt(entry, index === -1 ? 0 : index)
+    }
+
+    if (to === "settled") {
+      if (from !== "settled") settle(entry)
+
+      return
+    }
+
+    if (from === "active") {
+      if (state.workingShelf()) return
+      const keys = activeKeys()
+      const index = activeDropIndex(keys, zone, target)
+
+      if (index !== -1) moveActiveTo(keys, arrayMove([...keys], keys.indexOf(source), Math.min(index, keys.length - 1)))
+
+      return
+    }
+
+    moveToActive(entry, Math.max(activeDropIndex(activeKeys(), zone, target), 0))
+  }
+
+  const attachFiles = async (entry: T3Entry, files: readonly File[]) => {
+    if (files.length === 0) return
+
+    const project = entry.ctx.projects.forSession(entry.session)
+    const directory = project?.worktree ?? entry.session.location.directory
+    const tab = tabs.addSessionTab({ server: entry.server, sessionId: entry.session.id })
+
+    tabs.select(tab)
+    projectSessions.openProjectSession(entry.conn, directory, entry.session, { preview: false })
+
+    const prompt = createTabComposerState(tabs, tab, entry.ctx.sdk.scope, {
+      dir: base64Encode(directory),
+      id: entry.session.id,
+    })
+
+    try {
+      await prompt.ready.promise
+      const info = await entry.ctx.sdk.api.server.info()
+      const api = createApiForServer({ server: entry.ctx.sdk.http, fetch: globalThis.fetch })
+
+      const attachments = await Promise.all(
+        files.map(async (file) => {
+          const written = await api.experimental.file.write({
+            location: { directory },
+            path: `${info.paths.tmp}/uploads/${uuid()}/${file.name}`,
+            payload: file,
+          })
+
+          return {
+            type: "path" as const,
+            id: uuid(),
+            filename: file.name,
+            mime: file.type || "application/octet-stream",
+            path: written.data.path,
+          }
+        }),
+      )
+
+      prompt.set([...prompt.current(), ...attachments])
+    } catch {
+      showToast({
+        variant: "error",
+        title: language.t("sidebar.t3.attach.failed"),
+        description: language.t("common.requestFailed"),
+      })
+    }
+  }
+
+  function DropBoundary(props: { id: string; label: string }) {
+    return (
+      <div
+        data-t3-dropzone={props.id}
+        class="relative h-0 shrink-0"
+      >
+        <Show when={dragging()}>
+          <div
+            class="pointer-events-none absolute inset-x-2 top-0 z-20 flex h-4 items-center gap-2 text-[10px] font-medium"
+            classList={{
+              "text-v2-text-text-base": dragTarget() === props.id,
+              "text-v2-text-text-faint": dragTarget() !== props.id,
+            }}
+          >
+            <span class="shrink-0">{props.label}</span>
+            <span
+              aria-hidden="true"
+              class="h-px flex-1"
+              classList={{ "bg-v2-border-border-focus": dragTarget() === props.id, "bg-v2-border-border-muted": dragTarget() !== props.id }}
+            />
+          </div>
+        </Show>
+      </div>
+    )
+  }
+
+  const moveSearch = (step: -1 | 1) => {
+    const keys = searchRowKeys()
+
+    if (keys.length === 0) return
+
+    const current = searchIndex()
+    const next = current < 0 ? (step > 0 ? 0 : keys.length - 1) : (current + step + keys.length) % keys.length
+
+    setSearchIndex(next)
+    const element = rowRefs.get(keys[next] ?? "")?.querySelector<HTMLElement>("[data-t3-row]")
+
+    element?.focus()
+    element?.scrollIntoView({ behavior: "instant", block: "nearest" })
+  }
+
+  const keyForSelection = () => selection.anchor
+
+  const findInThreadFor = (entry: T3Entry) => {
+    findInThread.request({ server: entry.server, sessionID: entry.session.id })
+    openEntry(entry)
+  }
+
+  const regenerateTitle = (entry: T3Entry) => {
+    if (regenerating[entry.key]) return
+
+    setRegenerating(entry.key, true)
+    void entry.ctx.sdk.api.session.update({ sessionID: entry.session.id, title: "" }).then(
+      () => setRegenerating(entry.key, false),
+      () => {
+        setRegenerating(entry.key, false)
+        showToast({
+          title: language.t("common.requestFailed"),
+          description: language.t("sidebar.t3.regenerateTitle"),
+        })
+      },
+    )
+  }
+
+  function SessionRow(input: {
+    rowKey: string
+    section: "pinned" | "active" | "working" | "snoozed" | "settled"
+    shortcut?: () => number | undefined
+  }) {
+    const [preview, setPreview] = createSignal(false)
+    let previewTimer: ReturnType<typeof setTimeout> | undefined
+    let rowElement: HTMLDivElement | undefined
+    let findNavigates = false
+
+    onCleanup(() => clearTimeout(previewTimer))
+
     const row = () => rowByKey().get(input.rowKey)
 
     const entry = () => entryByKey().get(input.rowKey)
@@ -787,6 +1335,43 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
     }
 
     const status = () => row()?.state.status ?? "ready"
+
+    const snoozeStatus = () => {
+      const value = status()
+
+      return value === "woke" ? ("ready" as const) : value
+    }
+
+    const project = () => {
+      const value = entry()
+
+      return value ? value.ctx.projects.forSession(value.session) : undefined
+    }
+
+    const projectName = () => {
+      const value = entry()
+
+      if (!value) return
+      const current = project()
+
+      if (current) return displayName(current)
+      const parts = value.session.location.directory.split(/[\\/]/).filter(Boolean)
+
+      return parts.at(-1)
+    }
+
+    const environmentLabel = () => {
+      const value = entry()
+
+      if (!value || servers.list.length <= 1) return
+      const conn = servers.list.find((item) => ServerConnection.key(item) === value.server)
+
+      return conn ? servers.tag(conn) : undefined
+    }
+
+    const details = () => [projectName(), environmentLabel(), entry()?.session.model?.id].filter(Boolean).join(" · ")
+
+    const card = () => section() !== "snoozed" && section() !== "settled"
 
     const isOpen = () => {
       const value = entry()
@@ -811,30 +1396,35 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
           <Show
             when={archived}
             fallback={
-              <>
-                <Menu.Separator />
-                <For each={presets}>
-                  {(preset) => (
-                    <Menu.Item onSelect={() => snooze(value, preset.until)}>
-                      <span class="flex min-w-0 flex-1 items-center justify-between gap-3">
-                        <span class="truncate">{language.t(preset.labelKey)}</span>
-                        <Show when={preset.until < new Date(8.64e15).getTime()}>
-                          <span class="shrink-0 text-[11px] text-v2-text-text-faint">
-                            {new Date(preset.until).toLocaleTimeString(undefined, {
-                              hour: "numeric",
-                              minute: "2-digit",
-                            })}
-                          </span>
-                        </Show>
-                      </span>
-                    </Menu.Item>
-                  )}
-                </For>
-                <Menu.Item onSelect={() => customSnooze(value)}>{language.t("sidebar.t3.snooze.custom")}</Menu.Item>
-                <Show when={snoozed}>
-                  <Menu.Item onSelect={() => wake(value)}>{language.t("sidebar.t3.wakeNow")}</Menu.Item>
-                </Show>
-              </>
+              <Show
+                when={canSnooze(snoozeStatus())}
+                fallback={<Menu.Item disabled>{language.t("sidebar.t3.snooze.label")}</Menu.Item>}
+              >
+                <>
+                  <Menu.Separator />
+                  <For each={presets}>
+                    {(preset) => (
+                      <Menu.Item onSelect={() => snooze(value, preset.until)}>
+                        <span class="flex min-w-0 flex-1 items-center justify-between gap-3">
+                          <span class="truncate">{language.t(preset.labelKey)}</span>
+                          <Show when={preset.until < new Date(8.64e15).getTime()}>
+                            <span class="shrink-0 text-[11px] text-v2-text-text-faint">
+                              {new Date(preset.until).toLocaleTimeString(undefined, {
+                                hour: "numeric",
+                                minute: "2-digit",
+                              })}
+                            </span>
+                          </Show>
+                        </span>
+                      </Menu.Item>
+                    )}
+                  </For>
+                  <Menu.Item onSelect={() => customSnooze(value)}>{language.t("sidebar.t3.snooze.custom")}</Menu.Item>
+                  <Show when={snoozed}>
+                    <Menu.Item onSelect={() => wake(value)}>{language.t("sidebar.t3.wakeNow")}</Menu.Item>
+                  </Show>
+                </>
+              </Show>
             }
           >
             <Menu.Item onSelect={() => wake(value)}>{language.t("sidebar.t3.wakeNow")}</Menu.Item>
@@ -844,6 +1434,17 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
           </Menu.Item>
           <Menu.Separator />
           <Menu.Item onSelect={() => rename(value)}>{language.t("common.rename")}</Menu.Item>
+          <Menu.Item disabled={regenerating[value.key]} onSelect={() => regenerateTitle(value)}>
+            {language.t(regenerating[value.key] ? "sidebar.t3.regenerating" : "sidebar.t3.regenerateTitle")}
+          </Menu.Item>
+          <Menu.Item
+            onSelect={() => {
+              findNavigates = true
+              findInThreadFor(value)
+            }}
+          >
+            {language.t("sidebar.t3.find")}
+          </Menu.Item>
           <SessionReadMenuItem server={value.server} session={value.session} />
           <Show when={section() === "pinned"}>
             <Menu.Separator />
@@ -933,20 +1534,112 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
             as="div"
             role="button"
             tabIndex={0}
+            ref={(element) => {
+              rowElement = element
+            }}
             data-t3-row={current().input.key}
             data-section={section()}
             data-status={status()}
             data-woke={current().state.woke ? "" : undefined}
             data-active={routeKey() === current().input.key ? "" : undefined}
+            data-selected={selected(current().input.key) ? "" : undefined}
+            data-search-highlighted={
+              searchIndex() >= 0 && searchRowKeys()[searchIndex()] === current().input.key ? "" : undefined
+            }
+            data-dragging={dragSource() === current().input.key ? "" : undefined}
+            data-drop-target={dragTarget() === current().input.key ? "" : undefined}
+            data-file-drop-target={fileTarget() === current().input.key ? "" : undefined}
+            onDragEnter={(event) => {
+              if (!event.dataTransfer?.types.includes("Files")) return
+              event.preventDefault()
+              setFileTarget(current().input.key)
+            }}
+            onDragOver={(event) => {
+              if (!event.dataTransfer?.types.includes("Files")) return
+              event.preventDefault()
+              event.dataTransfer.dropEffect = "copy"
+            }}
+            onDragLeave={(event) => {
+              if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+
+              if (fileTarget() === current().input.key) setFileTarget(undefined)
+            }}
+            onDrop={(event) => {
+              const files = Array.from(event.dataTransfer?.files ?? [])
+
+              if (files.length === 0) return
+              event.preventDefault()
+              event.stopPropagation()
+              setFileTarget(undefined)
+              void attachFiles(value(), files)
+            }}
             aria-label={rowLabel(value(), status(), isPinned(), language)}
             aria-current={routeKey() === current().input.key ? "page" : undefined}
-            class="group/row relative flex h-8 w-full min-w-0 shrink-0 select-none items-center gap-1.5 overflow-hidden rounded-[6px] ps-1.5 pe-1.5 text-start text-[13px] leading-[var(--line-height-compact)] focus-visible:-outline-offset-2"
+            class="group/row relative flex w-full min-w-0 shrink-0 select-none items-center gap-1.5 overflow-hidden rounded-[6px] ps-1.5 pe-1.5 text-start text-[13px] leading-[var(--line-height-compact)] focus-visible:-outline-offset-2"
             classList={{
-              "bg-v2-overlay-simple-overlay-hover text-v2-text-text-base": routeKey() === current().input.key,
+              "h-8": !card(),
+              "h-10": card(),
+              "bg-v2-overlay-simple-overlay-pressed text-v2-text-text-base": selected(current().input.key),
+              "bg-v2-background-bg-layer-02 text-v2-text-text-base":
+                searchIndex() >= 0 && searchRowKeys()[searchIndex()] === current().input.key,
+              "bg-v2-overlay-simple-overlay-hover text-v2-text-text-base":
+                routeKey() === current().input.key && !selected(current().input.key),
               "text-v2-text-text-faint hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base":
-                routeKey() !== current().input.key,
+                routeKey() !== current().input.key && !selected(current().input.key),
             }}
-            onClick={() => openEntry(value())}
+            onPointerDown={(event) => {
+              if (event.button !== 0) return
+
+              if (event.target instanceof Element && event.target.closest("button, a, input, [contenteditable]")) return
+
+              if (event.shiftKey) {
+                event.preventDefault()
+                setSelection({ keys: selection.keys, anchor: keyForSelection(), sweeping: true })
+                selectRange(current().input.key)
+
+                return
+              }
+
+              suppressClick = false
+              pendingDrag = { key: current().input.key, x: event.clientX, y: event.clientY }
+            }}
+            onPointerEnter={(event) => {
+              if (selection.sweeping) selectRange(current().input.key)
+
+              if (event.pointerType !== "mouse") return
+
+              clearTimeout(previewTimer)
+              previewTimer = setTimeout(() => setPreview(true), 500)
+            }}
+            onPointerLeave={() => {
+              clearTimeout(previewTimer)
+              setPreview(false)
+            }}
+            onClick={(event) => {
+              if (suppressClick) {
+                event.preventDefault()
+                suppressClick = false
+
+                return
+              }
+
+              if (event.metaKey || event.ctrlKey) {
+                event.preventDefault()
+                toggleSelected(current().input.key)
+
+                return
+              }
+
+              if (event.shiftKey) {
+                event.preventDefault()
+                selectRange(current().input.key)
+
+                return
+              }
+
+              clearSelection()
+              openEntry(value())
+            }}
             onKeyDown={(event) => {
               if (event.target !== event.currentTarget) return
 
@@ -960,34 +1653,56 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
                 rename(value())
               }
             }}
-            onDblClick={(event) => {
-              if (event.target !== event.currentTarget) return
-              event.preventDefault()
-              rename(value())
-            }}
           >
             <span data-slot="t3-project" class="flex size-4 shrink-0 items-center justify-center">
               <Show
-                when={value().ctx.projects.forSession(value().session)}
-                fallback={<span class="block size-3.5 rounded-[3px] border border-v2-border-border-muted" />}
+                when={input.shortcut?.()}
+                fallback={
+                  <Show
+                    when={project()}
+                    fallback={<span class="block size-3.5 rounded-[3px] border border-v2-border-border-muted" />}
+                  >
+                    {(current) => <ProjectIcon project={current()} />}
+                  </Show>
+                }
               >
-                {(project) => <ProjectIcon project={project()} />}
+                {(shortcut) => (
+                  <kbd class="flex size-4 items-center justify-center rounded-[3px] bg-v2-background-bg-layer-02 text-[10px] leading-none tabular-nums text-v2-text-text-muted">
+                    {shortcut()}
+                  </kbd>
+                )}
               </Show>
             </span>
-            <span class="min-w-0 flex-1 truncate" dir="auto">
-              {sessionTabTitle(value().session.title, language.t("session.tab.session"))}
-            </span>
-            <Show when={isPinned()}>
-              <Icon name="pin" class="size-3 shrink-0 text-v2-icon-icon-muted" aria-hidden />
-            </Show>
-            <Show when={isOpen()}>
-              <span
-                role="img"
-                aria-label={language.t("sidebar.organize.openTab")}
-                title={language.t("sidebar.organize.openTab")}
-                class="size-1 shrink-0 rounded-full bg-v2-icon-icon-faint"
-              />
-            </Show>
+            <div class="flex min-w-0 flex-1 flex-col justify-center">
+              <span class="flex min-w-0 items-center gap-1.5">
+                <span
+                  class="min-w-0 flex-1 truncate"
+                  dir="auto"
+                  title={sessionTabTitle(value().session.title, language.t("session.tab.session"))}
+                >
+                  {sessionTabTitle(value().session.title, language.t("session.tab.session"))}
+                </span>
+                <Show when={isPinned()}>
+                  <Icon name="pin" class="size-3 shrink-0 text-v2-icon-icon-muted" aria-hidden />
+                </Show>
+                <Show when={isOpen()}>
+                  <span
+                    role="img"
+                    aria-label={language.t("sidebar.organize.openTab")}
+                    title={language.t("sidebar.organize.openTab")}
+                    class="size-1 shrink-0 rounded-full bg-v2-icon-icon-faint"
+                  />
+                </Show>
+              </span>
+              <Show when={card() && details()}>
+                <span
+                  class="min-w-0 truncate text-[11px] leading-[var(--line-height-compact)] text-v2-text-text-faint"
+                  dir="auto"
+                >
+                  {details()}
+                </span>
+              </Show>
+            </div>
             <span
               data-t3-status
               class="relative flex h-6 min-w-8 shrink-0 items-center justify-end text-[11px] tabular-nums text-v2-text-text-faint transition-opacity"
@@ -1028,7 +1743,7 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
                       >
                         <span class="inline-flex items-center gap-1">
                           <span
-                            class={`size-1.5 rounded-full ${STATUS_DOT[status() as keyof typeof STATUS_DOT]}`}
+                            class={`size-1.5 rounded-full ${statusDot(status())}`}
                             aria-hidden
                           />
                           <span class="sr-only">{language.t(STATUS_LABEL[status()])}</span>
@@ -1136,13 +1851,74 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
                   <Icon name="outline-dots" class="size-3.5" />
                 </Menu.Trigger>
                 <Menu.Portal>
-                  <Menu.Content onCloseAutoFocus={(event) => event.preventDefault()}>{menu()}</Menu.Content>
+                  <Menu.Content
+                    onCloseAutoFocus={(event) => {
+                      if (!findNavigates) return
+
+                      // Find opens another screen's search; restoring focus to this row would take it back out.
+                      findNavigates = false
+                      event.preventDefault()
+                    }}
+                  >
+                    {menu()}
+                  </Menu.Content>
                 </Menu.Portal>
               </Menu>
             </span>
           </Menu.Context.Trigger>
+          <Show when={preview()}>
+            <Portal>
+              <div
+                data-t3-preview
+                aria-hidden="true"
+                class="pointer-events-none fixed z-50 w-[260px] max-w-[calc(100vw-24px)] rounded-[8px] border border-v2-border-border-muted bg-v2-background-bg-deep p-2.5 text-[12px] leading-[var(--line-height-compact)] shadow-[var(--v2-elevation-floating)]"
+                style={{
+                  top: `${Math.max(8, Math.min(rowElement?.getBoundingClientRect().top ?? 8, window.innerHeight - 150))}px`,
+                  left: `${Math.min(
+                    (rowElement?.getBoundingClientRect().right ?? 0) + 8,
+                    window.innerWidth - 272,
+                  )}px`,
+                }}
+              >
+                <div class="mb-1 flex items-center gap-2">
+                  <span class="min-w-0 flex-1 truncate font-medium text-v2-text-text-base" dir="auto">
+                    {sessionTabTitle(value().session.title, language.t("session.tab.session"))}
+                  </span>
+                  <Show when={status() !== "ready"}>
+                    <span class="shrink-0 text-[11px] text-v2-text-text-muted">{language.t(STATUS_LABEL[status()])}</span>
+                  </Show>
+                </div>
+                <Show when={projectName()}>
+                  <div class="flex gap-2 text-v2-text-text-muted">
+                    <span class="w-20 shrink-0 text-v2-text-text-faint">{language.t("sidebar.t3.preview.project")}</span>
+                    <span class="min-w-0 truncate" dir="auto">{projectName()}</span>
+                  </div>
+                </Show>
+                <Show when={environmentLabel()}>
+                  <div class="flex gap-2 text-v2-text-text-muted">
+                    <span class="w-20 shrink-0 text-v2-text-text-faint">{language.t("sidebar.t3.preview.environment")}</span>
+                    <span class="min-w-0 truncate">{environmentLabel()}</span>
+                  </div>
+                </Show>
+                <Show when={value().session.model?.id || value().session.agent}>
+                  <div class="flex gap-2 text-v2-text-text-muted">
+                    <span class="w-20 shrink-0 text-v2-text-text-faint">{language.t("sidebar.t3.preview.model")}</span>
+                    <span class="min-w-0 truncate">{value().session.model?.id ?? value().session.agent}</span>
+                  </div>
+                </Show>
+                <div class="flex gap-2 text-v2-text-text-muted">
+                  <span class="w-20 shrink-0 text-v2-text-text-faint">{language.t("sidebar.t3.preview.activity")}</span>
+                  <span>{relativeTime(current().input.updated, clock())}</span>
+                </div>
+                <div class="mt-1 flex gap-2 text-v2-text-text-faint">
+                  <span class="w-20 shrink-0">{language.t("sidebar.t3.preview.path")}</span>
+                  <span class="min-w-0 truncate font-mono [direction:ltr]" dir="ltr">{value().session.location.directory}</span>
+                </div>
+              </div>
+            </Portal>
+          </Show>
           <Menu.Context.Portal>
-            <Menu.Context.Content onCloseAutoFocus={(event) => event.preventDefault()}>{menu()}</Menu.Context.Content>
+            <Menu.Context.Content>{menu()}</Menu.Context.Content>
           </Menu.Context.Portal>
         </Menu.Context>
       </Show>
@@ -1158,73 +1934,63 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
             onCleanup(() => rowRefs.get(key()) === element && rowRefs.delete(key()))
           }}
         >
-          <SessionRow rowKey={key()} section={section} />
+          <SessionRow rowKey={key()} section={section} shortcut={() => shortcutOf(key())} />
         </div>
       )}
     </Key>
   )
 
-  function SortableRow(props: { rowKey: string; index: number; section: "pinned" | "active" }) {
-    const sortable = useSortable({
-      get id() {
-        return props.rowKey
-      },
-      get index() {
-        return props.index
-      },
-    })
-
-    return (
-      <div
-        ref={(element) => {
-          sortable.ref(element)
-          rowRefs.set(props.rowKey, element)
-          onCleanup(() => rowRefs.get(props.rowKey) === element && rowRefs.delete(props.rowKey))
-        }}
-      >
-        <SessionRow rowKey={props.rowKey} section={props.section} />
-      </div>
-    )
-  }
-
-  const renderSortable = (
-    keys: readonly string[],
-    section: "pinned" | "active",
-    onReorder: (current: readonly string[], next: readonly string[]) => void,
-  ) => (
-    <DragDropProvider
-      sensors={[
-        PointerSensor.configure({
-          activationConstraints: [new PointerActivationConstraints.Distance({ value: 4 })],
-          preventActivation: (event) =>
-            event.target instanceof Element &&
-            !!event.target.closest('button, a, [contenteditable="true"], [contenteditable="plaintext-only"]'),
-        }),
-      ]}
-      modifiers={[RestrictToVerticalAxis]}
-      plugins={(defaults) => [
-        ...defaults.filter((plugin) => plugin !== Accessibility),
-        Feedback.configure({ dropAnimation: null }),
-      ]}
-      onDragEnd={(event) => {
-        const source = event.operation.source
-
-        if (event.canceled || !isSortable(source) || source.initialIndex === source.index) return
-
-        onReorder(keys, arrayMove([...keys], source.initialIndex, source.index))
-      }}
-    >
-      <div data-t3-sortable={section} data-focus-scope class="flex shrink-0 flex-col gap-px">
-        <Key each={keys} by={(key) => key}>
-          {(key, index) => <SortableRow rowKey={key()} index={index()} section={section} />}
-        </Key>
-      </div>
-    </DragDropProvider>
-  )
-
   return (
     <div class="flex min-h-0 flex-1 flex-col" data-component="t3-sidebar">
       <div class="flex shrink-0 flex-col gap-1.5 pb-1">
+        <Show when={projectOptions().length > 0}>
+          <Menu>
+            <Menu.Trigger
+              as="button"
+              type="button"
+              data-action="t3-project-scope"
+              aria-label={language.t("sidebar.t3.scope.label", { scope: scopeLabel() })}
+              class="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-[6px] px-1.5 text-start text-[12px] leading-[var(--line-height-compact)] text-v2-text-text-muted hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base focus-visible:-outline-offset-2"
+            >
+              <Show
+                when={state.scope().length === 1 ? projectOptions().find((project) => project.id === state.scope()[0]) : undefined}
+                fallback={<Icon name="file-tree" class="shrink-0 text-v2-icon-icon-muted" />}
+              >
+                {(project) => (
+                  <Show
+                    when={source.connections().flatMap((item) => item.ctx.projects.list()).find((item) => item.id === project().id)}
+                  >
+                    {(value) => <ProjectIcon project={value()} />}
+                  </Show>
+                )}
+              </Show>
+              <span class="min-w-0 flex-1 truncate">{scopeLabel()}</span>
+              <Icon name="chevron-down" class="shrink-0 text-v2-icon-icon-muted" />
+            </Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Content>
+                <Menu.Item onSelect={() => state.setScope([])}>{language.t("sidebar.t3.scope.all")}</Menu.Item>
+                <Menu.Separator />
+                <For each={projectOptions()}>
+                  {(project) => (
+                    <Menu.CheckboxItem
+                      checked={state.scope().includes(project.id)}
+                      onChange={(checked) =>
+                        state.setScope(
+                          checked
+                            ? [...state.scope(), project.id]
+                            : state.scope().filter((id) => id !== project.id),
+                        )
+                      }
+                    >
+                      {project.label}
+                    </Menu.CheckboxItem>
+                  )}
+                </For>
+              </Menu.Content>
+            </Menu.Portal>
+          </Menu>
+        </Show>
         <TextInput
           data-action="t3-sidebar-search"
           appearance="small"
@@ -1245,18 +2011,15 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
               return
             }
 
-            if (event.key === "ArrowDown" && searching()) {
+            if ((event.key === "ArrowDown" || event.key === "ArrowUp") && searching()) {
               event.preventDefault()
-              rowRefs
-                .get(searchRowKeys()[0] ?? "")
-                ?.querySelector<HTMLElement>("[data-t3-row]")
-                ?.focus()
+              moveSearch(event.key === "ArrowDown" ? 1 : -1)
 
               return
             }
 
             if (event.key === "Enter" && searching()) {
-              const entry = searchEntries()[0]
+              const entry = searchEntries()[searchIndex() >= 0 ? searchIndex() : 0]
 
               if (!entry) return
               event.preventDefault()
@@ -1324,17 +2087,18 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
         </Show>
 
         <Show when={!searching()}>
+          <DropBoundary id="zone:pinned" label={language.t("sidebar.t3.section.pinned")} />
           <Show when={(sections().pinned?.length ?? 0) > 0}>
             <div role="group" aria-label={language.t("sidebar.t3.section.pinned")}>
-              {renderSortable(pinnedKeys(), "pinned", movePinnedTo)}
+              {renderKeys(pinnedKeys(), "pinned")}
             </div>
           </Show>
 
+          <DropBoundary id="zone:active" label={language.t("sidebar.t3.section.active")} />
           <div role="group" aria-label={language.t("sidebar.t3.section.active")}>
-            <Show when={!state.workingShelf()} fallback={renderKeys(activeKeys(), "active")}>
-              {renderSortable(activeKeys(), "active", moveActiveTo)}
-            </Show>
+            {renderKeys(activeKeys(), "active")}
           </div>
+          <DropBoundary id="zone:active-end" label="" />
 
           <Show when={source.activeMore() && !source.loading()}>
             <Button
@@ -1351,6 +2115,17 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
 
           <Show when={!source.loading() && allEntries().length === 0 && drafts().length === 0}>
             <EmptyState onNew={() => props.onNewSession()} />
+          </Show>
+
+          <Show when={!source.loading() && visibleEntries().length === 0 && state.scope().length > 0}>
+            <div class="flex flex-col items-center gap-2 px-2 py-6 text-center">
+              <p class="text-[12px] leading-[var(--line-height-compact)] text-v2-text-text-faint">
+                {language.t("sidebar.t3.scope.empty")}
+              </p>
+              <Button variant="ghost-muted" size="small" onClick={() => state.setScope([])}>
+                {language.t("sidebar.t3.scope.showAll")}
+              </Button>
+            </div>
           </Show>
 
           <Show when={(sections().working?.length ?? 0) > 0}>
@@ -1386,6 +2161,7 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
               more={source.archivedMore()}
               expanded={shelfExpanded("settled")}
               push={sections().working.length === 0 && sections().snoozed.length === 0}
+              dropTarget={dragTarget}
               onToggle={() => state.toggleShelf("settled")}
             />
             {renderKeys(settledVisibleKeys(), "settled")}
@@ -1416,6 +2192,62 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
           </div>
         </Show>
       </div>
+
+      <Show when={selection.keys.length > 0}>
+        <div
+          data-component="t3-selection-bar"
+          class="flex shrink-0 flex-col gap-1 border-t border-v2-border-border-muted py-1.5"
+        >
+          <div class="flex items-center justify-between gap-2 px-1.5">
+            <span class="text-[12px] leading-[var(--line-height-compact)] font-medium text-v2-text-text-base">
+              {language.plural("sidebar.t3.selection.count", selection.keys.length)}
+            </span>
+            <button
+              type="button"
+              aria-label={language.t("sidebar.t3.selection.clear")}
+              class="flex size-5 items-center justify-center rounded-[4px] text-v2-icon-icon-muted hover:text-v2-text-text-base focus-visible:-outline-offset-2"
+              onClick={clearSelection}
+            >
+              <Icon name="close" class="size-3.5" />
+            </button>
+          </div>
+          <div class="flex flex-wrap items-center gap-1 px-1.5">
+            <Button size="small" variant="ghost-muted" onClick={bulkPin}>
+              {language.t("sidebar.recent.pin")}
+            </Button>
+            <Button size="small" variant="ghost-muted" onClick={bulkSettle}>
+              {language.t("sidebar.t3.settle")}
+            </Button>
+            <Menu>
+              <Menu.Trigger
+                as={Button}
+                size="small"
+                variant="ghost-muted"
+                disabled={snoozeableSelectedEntries().length === 0}
+              >
+                {language.t("sidebar.t3.snooze.label")}
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Content>
+                  <For each={snoozePresets(Date.now())}>
+                    {(preset) => (
+                      <Menu.Item onSelect={() => bulkSnooze(preset.until)}>{language.t(preset.labelKey)}</Menu.Item>
+                    )}
+                  </For>
+                  <Menu.Separator />
+                  <Menu.Item onSelect={bulkCustomSnooze}>{language.t("sidebar.t3.snooze.custom")}</Menu.Item>
+                </Menu.Content>
+              </Menu.Portal>
+            </Menu>
+            <Button size="small" variant="ghost-muted" onClick={bulkWake}>
+              {language.t("sidebar.t3.wakeNow")}
+            </Button>
+            <Button size="small" variant="ghost-muted" onClick={bulkRead}>
+              {language.t("sidebar.t3.options.markAllRead")}
+            </Button>
+          </div>
+        </div>
+      </Show>
 
       <div class="flex shrink-0 items-center gap-1 border-t border-v2-border-border-muted pt-1.5">
         <Menu>
@@ -1465,13 +2297,21 @@ function ShelfHeader(props: {
   working?: boolean
   /** Pushes the first visible shelf to the bottom, as T3 does. */
   push?: boolean
+  /** The current drag target id, so the Settled header can show its drop highlight. */
+  dropTarget?: () => string | undefined
   onToggle: () => void
 }) {
   return (
     <div
+      data-t3-dropzone={props.shelf === "settled" ? "zone:settled" : undefined}
       class="group/shelf flex h-7 shrink-0 items-center rounded-[6px] pe-1"
-      classList={{ "mt-2": !props.push, "mt-auto": props.push }}
+      classList={{
+        "mt-2": !props.push,
+        "mt-auto": props.push,
+        "bg-v2-overlay-simple-overlay-hover": props.shelf === "settled" && props.dropTarget?.() === `zone:${props.shelf}`,
+      }}
       data-shelf={props.shelf}
+      data-drop-target={props.shelf === "settled" && props.dropTarget?.() === `zone:${props.shelf}` ? "" : undefined}
     >
       <button
         type="button"
@@ -1709,6 +2549,7 @@ function rowLabel(
   language: ReturnType<typeof useLanguage>,
 ) {
   const project = entry.ctx.projects.forSession(entry.session)
+
   const values = [
     sessionTabTitle(entry.session.title, language.t("session.tab.session")),
     status === "ready" ? undefined : language.t(STATUS_LABEL[status]),
@@ -1725,10 +2566,15 @@ function searchScore(entry: T3Entry, query: string) {
   const path = entry.session.location.directory.toLocaleLowerCase()
 
   if (!term) return 0
+
   if (title === term) return 1000
+
   if (title.startsWith(term)) return 500
+
   if (title.includes(` ${term}`)) return 300
+
   if (title.includes(term)) return 100
+
   if (path.includes(term)) return 20
 
   return 0

@@ -20,12 +20,15 @@ export function useT3Status() {
     const autoApprove = settings.permissions.autoApproves(
       projectSettingsKey(entry.ctx.sdk.scope, entry.session.projectID),
     )
+
     const requests = sessionRequests(entry.ctx, entry.session.id, true, autoApprove)
 
     if (requests.permission) return { status: "approval", requests }
+
     if (requests.form) return { status: "input", requests }
 
     const data = entry.ctx.data
+
     const busy = [...new Set([entry.session.id, ...data.session.family(entry.session.id)])].some((id) =>
       sessionBusy(data, id),
     )

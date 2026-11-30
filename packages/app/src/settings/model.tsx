@@ -324,7 +324,7 @@ export const defaultSettings: Settings = {
     followUpBehavior: "steer",
     questionSubmitKey: "enter",
   },
-  appearance: { fontSize: 14, mono: "", sans: "", terminal: "", tabLayout: "horizontal", reduceMotion: "system" },
+  appearance: { fontSize: 14, mono: "", sans: "", terminal: "", tabLayout: "vertical", reduceMotion: "system" },
   keybinds: {},
   permissions: { autoApprove: false, autoApproveProjects: {} },
   workspaces: { defaultDestination: "last-used", lastUsed: {} },
@@ -362,6 +362,7 @@ export function resolveSidebarOrganize(
   options: readonly SidebarOrganize[],
 ): SidebarOrganize {
   if (value === "projects") return options.includes("consolidated") ? "consolidated" : "customize"
+
   // The old one-list mode is this fork's T3 session rail now; `tabs` keeps the plain tab strip available.
   if (value === "list") return options.includes("sessions") ? "sessions" : "tabs"
 

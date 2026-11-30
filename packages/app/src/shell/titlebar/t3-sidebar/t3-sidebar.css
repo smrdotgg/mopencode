@@ -38,3 +38,24 @@
     opacity: 1;
   }
 }
+
+/* Drop targets use the shared focus colour as a dashed insertion outline, never a shadow ring. */
+[data-t3-row][data-drop-target],
+[data-shelf][data-drop-target] {
+  outline: 1px dashed var(--v2-border-border-focus);
+  outline-offset: -2px;
+}
+
+[data-t3-row][data-file-drop-target] {
+  outline: 2px dashed var(--v2-border-border-focus);
+  outline-offset: -2px;
+}
+
+html[data-t3-dragging] * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+[data-t3-row][data-dragging] {
+  opacity: 0.55;
+}

@@ -69,6 +69,7 @@ export type T3Shelves = Record<T3Shelf, boolean>
 export const DEFAULT_T3_SHELVES: T3Shelves = { working: false, snoozed: false, settled: false }
 
 export const HOUR_MS = 60 * 60 * 1000
+
 export const DAY_MS = 24 * HOUR_MS
 
 /** A wake so far out it never comes; the row stays snoozed until woken by hand. */
@@ -100,6 +101,11 @@ export function t3RaisedHand(input: { status: T3Status; meta: T3Meta; questions?
   return false
 }
 
+/** T3 refuses to snooze a pending approval or a running turn; a question may be snoozed for later. */
+export function canSnooze(status: T3Status) {
+  return status !== "approval" && status !== "working"
+}
+
 export function t3Snoozed(input: { status: T3Status; meta: T3Meta; questions?: readonly string[]; now: number }) {
   const until = input.meta.snoozedUntil
 
@@ -127,6 +133,7 @@ export function t3RowState(input: {
 }): T3RowState {
   const snoozed = input.row.archived === undefined && t3Snoozed({ ...input, status: input.row.status, now: input.now })
   const woke = input.row.archived === undefined && !snoozed && t3Woke({ meta: input.meta, now: input.now })
+
   // T3's priority: requests, working and failures outrank a wake; a wake outranks Done and Ready.
   const status =
     woke && input.row.archived === undefined && (input.row.status === "ready" || input.row.status === "done")
@@ -147,9 +154,12 @@ export function t3Row(input: { row: T3RowInput; meta: T3Meta; questions?: readon
 }
 
 const ORDER_DIGITS = "abcdefghijklmnopqrstuvwxyz"
+
 /** Prefix of a tier that sorts before every plain key, as T3's active order does. */
 const LEADING_ORDER_TIER = "0"
+
 const IMPLIED_KEY_WIDTH = 10
+
 const IMPLIED_KEY_MAX_MS = 26 ** IMPLIED_KEY_WIDTH - 1
 
 function validOrderKey(key: string) {
@@ -248,6 +258,7 @@ export function moveActiveOrder(rows: readonly T3Row[], key: string, direction: 
 
   const before = swapped[target - 1]
   const after = swapped[target + 1]
+
   const orderKey = activeOrderKeyBetween(
     before ? activeOrderKeyOf(before) : null,
     after ? activeOrderKeyOf(after) : null,
@@ -341,14 +352,18 @@ export function partitionRows(input: {
   returnedAt?: (row: T3Row) => number | undefined
 }): T3Sections {
   const pinned = input.rows.filter((row) => !row.state.archived && !row.state.snoozed && input.pinned(row.input.key))
+
   const pinnedKeys = new Map(
     pinned.map((row) => [row, input.pinnedIndex?.(row.input.key) ?? Number.MAX_SAFE_INTEGER] as const),
   )
+
   const inWorkingShelf = (row: T3Row) =>
     input.workingShelf && !input.pinned(row.input.key) && (input.working?.(row) ?? row.state.status === "working")
+
   const active = input.rows.filter(
     (row) => !row.state.archived && !row.state.snoozed && !input.pinned(row.input.key) && !inWorkingShelf(row),
   )
+
   const working = input.rows.filter(
     (row) => !row.state.archived && !row.state.snoozed && !input.pinned(row.input.key) && inWorkingShelf(row),
   )
@@ -407,6 +422,7 @@ export type T3SnoozePreset = {
 /** T3's default preset set: two durations, this evening, tomorrow, next week and indefinitely. */
 export function snoozePresets(now: number): T3SnoozePreset[] {
   const date = new Date(now)
+
   const at = (days: number, hours: number, minutes: number) => {
     const wake = new Date(now)
     wake.setDate(wake.getDate() + days)
@@ -414,6 +430,7 @@ export function snoozePresets(now: number): T3SnoozePreset[] {
 
     return wake.getTime() > now ? wake.getTime() : undefined
   }
+
   const nextMonday = () => {
     const days = (1 - date.getDay() + 7) % 7 || 7
     const wake = new Date(now)
@@ -422,6 +439,7 @@ export function snoozePresets(now: number): T3SnoozePreset[] {
 
     return wake.getTime()
   }
+
   const presets: Array<{ id: string; labelKey: string; until?: number }> = [
     { id: "after:60", labelKey: "sidebar.t3.snooze.inHour", until: now + HOUR_MS },
     { id: "after:180", labelKey: "sidebar.t3.snooze.inThreeHours", until: now + 3 * HOUR_MS },
@@ -429,6 +447,7 @@ export function snoozePresets(now: number): T3SnoozePreset[] {
     { id: "tomorrow:09:00", labelKey: "sidebar.t3.snooze.tomorrow", until: at(1, 9, 0) },
     { id: "next-week:09:00", labelKey: "sidebar.t3.snooze.nextWeek", until: nextMonday() },
   ]
+
   const seen = new Set<number>()
 
   return presets
@@ -530,8 +549,8 @@ export function shelfForSection(section: keyof T3Sections): T3Shelf | undefined 
   if (section === "settled") return "settled"
 }
 
+const SECTION_KEYS = ["pinned", "active", "working", "snoozed", "settled"] as const
+
 export function sectionContainsKey(sections: T3Sections, key: string) {
-  return (Object.keys(sections) as Array<keyof T3Sections>).find((section) =>
-    sections[section].some((row) => row.input.key === key),
-  )
+  return SECTION_KEYS.find((section) => sections[section].some((row) => row.input.key === key))
 }
