@@ -102,7 +102,7 @@ describe("settings schema", () => {
         timelineWidth: "comfortable",
         foldUserMessages: false,
         wrapCodeBlocks: false,
-        sidebarOrganize: "list",
+        sidebarOrganize: "sessions",
         mobileTitlebarPosition: "top",
         followUpBehavior: "steer",
         questionSubmitKey: "enter",
@@ -112,7 +112,7 @@ describe("settings schema", () => {
         mono: "",
         sans: "",
         terminal: "",
-        tabLayout: "horizontal",
+        tabLayout: "vertical",
         reduceMotion: "system",
       },
       keybinds: {},
@@ -133,7 +133,7 @@ describe("settings schema", () => {
     })
   })
 
-  test.each(["list", "projects", "customize", "recent", "consolidated"])(
+  test.each(["sessions", "tabs", "list", "projects", "customize", "recent", "consolidated"])(
     "round trips saved side-tab organization %s",
     (mode) => {
       const settings = decode({ general: { sidebarOrganize: mode } })
@@ -142,12 +142,16 @@ describe("settings schema", () => {
   )
 
   test("the retired Projects organization moves to Consolidated where offered, and to Customize elsewhere", () => {
-    expect(resolveSidebarOrganize("projects", ["list", "customize", "recent", "consolidated"])).toBe("consolidated")
-    expect(resolveSidebarOrganize("projects", ["list", "customize"])).toBe("customize")
+    expect(resolveSidebarOrganize("projects", ["sessions", "customize", "recent", "consolidated"])).toBe("consolidated")
+    expect(resolveSidebarOrganize("projects", ["sessions", "customize"])).toBe("customize")
+  })
+
+  test("the old one-list organization moves to the T3 session rail", () => {
+    expect(resolveSidebarOrganize("list", ["sessions", "tabs", "customize"])).toBe("sessions")
   })
 
   test("the retired Recent sessions switch does not opt into Recent organization", () => {
-    expect(decode({ general: { recentSessions: true } }).general.sidebarOrganize).toBe("list")
+    expect(decode({ general: { recentSessions: true } }).general.sidebarOrganize).toBe("sessions")
   })
 
   test("defaults invalid preferences locally while retaining valid siblings", () => {
@@ -180,7 +184,7 @@ describe("settings schema", () => {
       questionSubmitKey: "enter",
       backgroundActivity: "left",
       timelineWidth: "comfortable",
-      sidebarOrganize: "list",
+      sidebarOrganize: "sessions",
     })
     expect(settings.appearance).toEqual({
       fontSize: 14,

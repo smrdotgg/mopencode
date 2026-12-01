@@ -31,6 +31,7 @@ const Query = Schema.Struct({
   directory: Schema.optional(Schema.String),
   parentID: Schema.optional(Schema.String),
   archived: Schema.optional(Schema.String),
+  project: Schema.optional(Schema.String),
   search: Schema.optional(Schema.String),
   order: Schema.optional(Schema.String),
   cursor: Schema.optional(Schema.String),
@@ -545,6 +546,7 @@ const Group = HttpApiGroup.make("mock")
       params: SessionParams,
       payload: JsonPayload,
       success: NoContent,
+      error: MockBadRequest.pipe(HttpApiSchema.status(400)),
     }),
   )
   .add(

@@ -23,6 +23,7 @@ import { createPinnedLeading, PinMenuItems, PinnedArea, PinsProvider, usePins } 
 import { macVerticalTrafficLights, SidebarToggle } from "@/shell/sidebar-toggle"
 import { SidebarInbox } from "@/shell/titlebar/inbox"
 import { SidebarCustomized, type SidebarStripGrouping } from "@/shell/titlebar/sidebar-customized"
+import { T3Sidebar } from "@/shell/titlebar/t3-sidebar/view"
 import { RecentSessions } from "@/shell/titlebar/recent-sessions"
 import { createNavigationSwitch } from "@/shell/tabs/navigation-switch"
 import { makeEventListener } from "@solid-primitives/event-listener"
@@ -1091,6 +1092,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                         </Match>
                                         <Match when={settings.general.sidebarOrganize() === "recent"}>
                                           <RecentSessions />
+                                        </Match>
+                                        <Match when={settings.general.sidebarOrganize() === "sessions"}>
+                                          <T3Sidebar currentTab={currentTab()} onNewSession={openNewTab} />
                                         </Match>
                                       </Switch>
                                     </div>

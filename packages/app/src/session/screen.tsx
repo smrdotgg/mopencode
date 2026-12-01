@@ -34,6 +34,8 @@ import { createSessionScreenLayout } from "./screen-layout"
 import { PaneTabs, SideRegion } from "@/runtime/plugin/side-region"
 import { createPaneDrag } from "@/runtime/plugin/pane-drag"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useCommand } from "@/shell/commands/command"
+import { findInThread } from "@/session/find-intent"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Icon } from "@opencode/ui/icon"
 import { Tooltip } from "@opencode/ui/tooltip"
@@ -47,6 +49,7 @@ import { SessionIdentityHeader, SessionLocation } from "./session-identity-heade
 import { SessionHeaderDrag, windowDragEnabled } from "./header/drag-area"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useServer } from "@/runtime/server/current"
+import { ServerConnection } from "@/runtime/server/registry"
 import { reviewGlyphFill, SessionReviewToggle } from "./header/session-header-actions"
 import { createTimelineCache } from "./timeline/cache"
 import { createPanelMotion, holdLandingWidth, panelOpacity, setPanelResizing } from "@/shell/panel-motion"
@@ -82,6 +85,7 @@ function SessionScreenContent(props: {
   const attachment = usePluginAttachment()
   const settings = useSettings()
   const server = useServer()
+  const command = useCommand()
   const isDesktop = session.isDesktop
   const bottomMobileTabs = () => settings.general.mobileTitlebarPosition() === "bottom"
   const sidebar = createPanelSidebar()
@@ -137,6 +141,20 @@ function SessionScreenContent(props: {
     scrollRef: timeline.scroller,
     revealMessage: timeline.actions.revealMessage,
     pauseAutoScroll: () => timeline.follow.dispatch({ type: "detach" }),
+  })
+
+  createEffect(() => {
+    const request = findInThread.intent()
+
+    if (!request || request.server !== ServerConnection.key(server.conn) || request.sessionID !== session.identity.sessionID())
+      return
+
+    findInThread.clear()
+    // Find belongs to the session screen, so the rail asks the native command rather than opening the same state itself.
+    command.trigger("session.search")
+    // The session screen may still be detaching while the route opens; the search controller focuses its input when the
+    // bar mounts.
+    timelineSearch.element.focus()
   })
 
   const messagesReady = timeline.ready

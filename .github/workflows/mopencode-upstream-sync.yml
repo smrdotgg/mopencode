@@ -87,7 +87,7 @@ jobs:
             echo '```bash'
             echo "git fetch upstream && git checkout -b ${SYNC_BRANCH} origin/${BASE_BRANCH}"
             echo "git merge upstream/${UPSTREAM_BRANCH}"
-            echo "bun install && bun run --cwd packages/tui typecheck && bun run --cwd packages/cli typecheck"
+            echo "bun install && bun run --cwd packages/app typecheck && bun run --cwd packages/tui typecheck && bun run --cwd packages/cli typecheck"
             echo '```'
           } > "$body"
           existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "Upstream sync blocked in:title" --json number -q '.[0].number')"
@@ -108,12 +108,18 @@ jobs:
       - name: Typecheck and test
         id: validate
         if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict != 'true'
+        timeout-minutes: 25
         run: |
           set -euo pipefail
+          bun run --cwd packages/app typecheck
           bun run --cwd packages/tui typecheck
           bun run --cwd packages/cli typecheck
+          (cd packages/app && bun test --conditions=browser --isolate --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts src/shell/titlebar/t3-sidebar src/settings/model.test.ts)
           (cd packages/tui && bun test test/session-sidebar.test.ts test/cli/tui/dialog-session-list.test.tsx test/cli/tui/dialog-session-list-actions.test.tsx)
           (cd packages/cli && bun test test/updater-install.test.ts test/install-script.test.ts test/mopencode-workflows.test.ts)
+          bunx playwright install-deps chromium
+          bunx playwright install chromium
+          bun run --cwd packages/app test:e2e:built -- e2e/regression/t3-sidebar.spec.ts
 
       - name: Close a converged sync pull request
         if: steps.fetch.outputs.behind == '0'
@@ -146,7 +152,7 @@ jobs:
             echo "- Upstream base: \`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\` \`${{ steps.fetch.outputs.sha }}\` (${{ steps.fetch.outputs.version }})"
             echo "- Merge strategy: merge commit, so upstream history remains an ancestor of \`${BASE_BRANCH}\` and future syncs converge to no changes."
             echo
-            echo "Sync validation: typecheck for \`packages/tui\` and \`packages/cli\`, plus the mopencode sidebar and updater tests."
+            echo "Sync validation: typecheck for \`packages/app\`, \`packages/tui\` and \`packages/cli\`, plus the web/desktop T3 sidebar model tests, the focused T3 sidebar Playwright suite, the TUI sidebar tests and the updater tests."
             echo
             echo "After the merge, this workflow dispatches \`mopencode release\` with the exact merged dev SHA. The release workflow runs \`check\` (lint/typecheck) and the \`check-test\` release gate (unit tests, Linux/Windows builds, browser suites) for that SHA before publishing. A failed gate blocks the release."
           } > "$body"

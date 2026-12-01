@@ -142,6 +142,7 @@ export function createTranscriptSearch(
   const activePartID = createMemo(() => view().activePartID)
   const activeOccurrence = createMemo(() => view().activeOccurrence)
   let inputEl: HTMLInputElement | undefined
+  let focusPending = false
   let focusFrame: number | undefined
   let seekFrame: number | undefined
 
@@ -212,6 +213,22 @@ export function createTranscriptSearch(
     dispatch({ type: "open", sessionID: untrack(input.sessionID) })
   }
 
+  function focusInput() {
+    if (!inputEl?.isConnected) return
+
+    focusPending = false
+    inputEl.focus()
+    inputEl.select()
+  }
+
+  function scheduleFocus() {
+    cancelFocusFrame()
+    focusFrame = requestAnimationFrame(() => {
+      focusFrame = undefined
+      focusInput()
+    })
+  }
+
   function dispatch(event: TimelineSearchEvent) {
     const current = untrack(searchState)
     const next = transitionTimelineSearch(current, event)
@@ -222,19 +239,14 @@ export function createTranscriptSearch(
 
   function run(effect: TimelineSearchEffect) {
     if (effect.type === "focus-input") {
-      cancelFocusFrame()
-      focusFrame = requestAnimationFrame(() => {
-        focusFrame = undefined
-
-        if (!inputEl?.isConnected) return
-        inputEl.focus()
-        inputEl.select()
-      })
+      focusPending = true
+      scheduleFocus()
 
       return
     }
 
     if (effect.type === "blur-input") {
+      focusPending = false
       cancelFocusFrame()
       inputEl?.blur()
 
@@ -276,6 +288,7 @@ export function createTranscriptSearch(
     if (effect.type === "cancel-frames") cancelFocusFrame()
 
     // `seek.cancel` and `cancel-frames`.
+    focusPending = false
     cancelSeekFrame()
   }
 
@@ -356,7 +369,15 @@ export function createTranscriptSearch(
       nextLabel: () => language.t("ui.fileSearch.nextMatch"),
     },
     element: {
-      setInput: (element: HTMLInputElement) => (inputEl = element),
+      setInput: (element: HTMLInputElement) => {
+        inputEl = element
+
+        if (focusPending) scheduleFocus()
+      },
+      focus: () => {
+        focusPending = true
+        scheduleFocus()
+      },
     },
   }
 }

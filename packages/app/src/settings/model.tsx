@@ -139,7 +139,7 @@ const generalSchema = Persistence.struct({
   // One side panel open state for every session tab, instead of one per tab.
   sharedSidePanel: Persistence.optional(Schema.Boolean),
   // "projects" is retired; `resolveSidebarOrganize` moves it to its replacement.
-  sidebarOrganize: Schema.Literals(["projects", "list", "customize", "recent", "consolidated"]),
+  sidebarOrganize: Schema.Literals(["projects", "list", "tabs", "sessions", "customize", "recent", "consolidated"]),
   mobileTitlebarPosition: Schema.Literals(["top", "bottom"]),
   // Owned by the review plugin, which copies it out once; kept so settings rewrites cannot drop it first.
   mobileDiffWrap: Persistence.optional(Schema.Boolean),
@@ -319,12 +319,12 @@ export const defaultSettings: Settings = {
     timelineWidth: "comfortable",
     foldUserMessages: false,
     wrapCodeBlocks: false,
-    sidebarOrganize: "list",
+    sidebarOrganize: "sessions",
     mobileTitlebarPosition: "top",
     followUpBehavior: "steer",
     questionSubmitKey: "enter",
   },
-  appearance: { fontSize: 14, mono: "", sans: "", terminal: "", tabLayout: "horizontal", reduceMotion: "system" },
+  appearance: { fontSize: 14, mono: "", sans: "", terminal: "", tabLayout: "vertical", reduceMotion: "system" },
   keybinds: {},
   permissions: { autoApprove: false, autoApproveProjects: {} },
   workspaces: { defaultDestination: "last-used", lastUsed: {} },
@@ -363,7 +363,10 @@ export function resolveSidebarOrganize(
 ): SidebarOrganize {
   if (value === "projects") return options.includes("consolidated") ? "consolidated" : "customize"
 
-  return value && options.includes(value) ? value : "list"
+  // The old one-list mode is this fork's T3 session rail now; `tabs` keeps the plain tab strip available.
+  if (value === "list") return options.includes("sessions") ? "sessions" : "tabs"
+
+  return value && options.includes(value) ? value : options.includes("sessions") ? "sessions" : "tabs"
 }
 
 export const { use: useSettings, provider: SettingsProvider } = createSimpleContext({
@@ -377,8 +380,8 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
     const questionComposer = questionComposerAvailable(import.meta.env.VITE_OPENCODE_CHANNEL)
 
     const sidebarOrganizeOptions: SidebarOrganize[] = prototypes
-      ? ["list", "customize", "recent", "consolidated"]
-      : ["list", "customize"]
+      ? ["sessions", "tabs", "customize", "recent", "consolidated"]
+      : ["sessions", "tabs", "customize"]
 
     const sidebarOrganize = createMemo(() =>
       resolveSidebarOrganize(store.general?.sidebarOrganize, sidebarOrganizeOptions),
