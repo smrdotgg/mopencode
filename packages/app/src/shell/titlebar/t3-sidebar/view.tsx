@@ -613,7 +613,11 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
       time: { ...entry.session.time, archived: at },
     })
 
-  const archive = (entry: T3Entry, archived: boolean, options: { after?: T3Arrangement; silent?: boolean } = {}) => {
+  const archive = (
+    entry: T3Entry,
+    archived: boolean,
+    options: { after?: (arrangement: T3Arrangement) => T3Arrangement; silent?: boolean } = {},
+  ) => {
     const before = arrangementOf(entry)
 
     // T3 moves the row at once; the server call follows. The coordinator decides what a late result may still apply.
@@ -632,12 +636,15 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
       state.unsettle(entry.key)
     }
 
-    const after = options.after ?? arrangementOf(entry)
+    // A cross-section gesture adds its own placement to the arrangement the archive produced. Compose it here so a
+    // late confirmation keeps the drop instead of restoring the pre-gesture section.
+    const current = arrangementOf(entry)
+    const after = options.after ? options.after(current) : current
     const requested = requestArchive(archiveStateOf(entry), archived, before, after)
     archiveStates.set(entry.key, requested.state)
     const id = requested.operation.id
 
-    const undo = () => archive(entry, !archived, { after: before, silent: true })
+    const undo = () => archive(entry, !archived, { after: () => before, silent: true })
 
     if (!options.silent)
       showUndo(language.t(archived ? "sidebar.t3.toast.settled" : "sidebar.t3.toast.unsettled"), undo)
@@ -745,11 +752,7 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
     pins.reorder(visible, ordered)
   }
 
-  const moveActiveTo = (current: readonly string[], next: readonly string[]) => {
-    const moved = next.find((key, index) => key !== current[index])
-
-    if (!moved) return
-
+  const activeOrderKeyFor = (moved: string, next: readonly string[]) => {
     const ordered = next.flatMap((key) => {
       const row = rowByKey().get(key)
 
@@ -763,10 +766,18 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
     const before = ordered[index - 1]
     const after = ordered[index + 1]
 
-    const orderKey = activeOrderKeyBetween(
+    return activeOrderKeyBetween(
       before ? activeOrderKeyOf(before) : null,
       after ? activeOrderKeyOf(after) : null,
     )
+  }
+
+  const moveActiveTo = (current: readonly string[], next: readonly string[]) => {
+    const moved = next.find((key, index) => key !== current[index])
+
+    if (!moved) return
+
+    const orderKey = activeOrderKeyFor(moved, next)
 
     if (orderKey) state.setActiveOrder(moved, orderKey)
   }
@@ -851,7 +862,8 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
 
   const settle = (entry: T3Entry) => archive(entry, true)
 
-  const unsettle = (entry: T3Entry) => archive(entry, false)
+  const unsettle = (entry: T3Entry, after?: (arrangement: T3Arrangement) => T3Arrangement) =>
+    archive(entry, false, { after })
 
   const customSnooze = (entry: T3Entry) =>
     void dialog.show(() => (
@@ -1321,17 +1333,27 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
 
   const moveToActive = (entry: T3Entry, index: number) => {
     const source = sectionByKey().get(entry.key)
-
-    if (source === "pinned") unpin(entry)
-    else if (source === "settled") unsettle(entry)
-    else if (source === "snoozed") wake(entry)
-
-    if (state.workingShelf()) return
-
     const keys = activeKeys().filter((key) => key !== entry.key)
     const ordered = [...keys]
     ordered.splice(Math.min(Math.max(index, 0), ordered.length), 0, entry.key)
-    moveActiveTo(activeKeys(), ordered)
+    const orderKey = state.workingShelf() ? undefined : activeOrderKeyFor(entry.key, ordered)
+
+    // The drop's manual position is part of the arrangement the un-archive leaves behind, so a late archive
+    // confirmation cannot restore the pre-drop order.
+    const after = orderKey
+      ? (arrangement: T3Arrangement) => ({
+          ...arrangement,
+          local: { ...arrangement.local, activeOrderKey: orderKey },
+        })
+      : undefined
+
+    if (source === "pinned") unpin(entry)
+    else if (source === "settled") unsettle(entry, after)
+    else if (source === "snoozed") wake(entry)
+
+    if (!orderKey) return
+
+    state.setActiveOrder(entry.key, orderKey)
   }
 
   function finishDrag(source: string, target: string) {
@@ -1357,23 +1379,28 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
     source: string,
   ) {
     if (to === "pinned") {
+      const index = zone === "pinned" ? 0 : pinnedKeys().indexOf(target)
+      const pinIndex = index === -1 ? 0 : index
+
       // Pinned never holds a snoozed or archived row. A cross-section drop wakes or un-settles it first, as the
-      // target section implied.
+      // target section implied. The un-archive's arrangement already includes the drop's Pinned placement, so the
+      // late confirmation cannot move the row back to Active.
       if (from === "snoozed") state.wake(entry.key)
-      else if (from === "settled") archive(entry, false, { silent: true })
+      else if (from === "settled")
+        archive(entry, false, {
+          silent: true,
+          after: (arrangement) => ({ ...arrangement, pin: { pinned: true, pinIndex } }),
+        })
 
       if (from === "pinned") {
         const keys = pinnedKeys()
-        const index = zone === "pinned" ? 0 : keys.indexOf(target)
 
         if (index !== -1) movePinnedTo(keys, arrayMove([...keys], keys.indexOf(source), index))
 
         return
       }
 
-      const index = zone === "pinned" ? 0 : pinnedKeys().indexOf(target)
-
-      return pinAt(entry, index === -1 ? 0 : index)
+      return pinAt(entry, pinIndex)
     }
 
     if (to === "settled") {

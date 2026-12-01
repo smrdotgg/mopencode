@@ -30,6 +30,19 @@ async function drag(page: Page, from: Locator, to: Locator) {
   await page.mouse.up()
 }
 
+// Arm before the gesture: resolves after the archive update reached the server and the client applied its answer.
+// The success handler runs in the page's microtask queue, so a frame boundary is a later task and the row already
+// holds the confirmed arrangement when the assertion reads it.
+async function archiveSettled(page: Page, sessionID: string) {
+  await page.waitForResponse(
+    (item) => item.request().method() === "PATCH" && new URL(item.url()).pathname === `/api/session/${sessionID}`,
+  )
+
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  )
+}
+
 async function mount(page: Page, sessionID: string, expectRail = true) {
   await page.goto(
     `/e2e/utils/windows-menu.html?${new URLSearchParams({
@@ -293,6 +306,54 @@ test("manual Active drag writes a fractional order, and the row menu moves it ba
   await page.getByRole("menuitem", { name: "Move down", exact: true }).click()
   await expect(rows.first()).toContainText("Gamma session")
   await expect(rows.nth(1)).toContainText("Alpha session")
+})
+
+test("a settled row dropped into manual Active keeps its dropped position after the archive settles", async ({ page }) => {
+  const workspace = await mockWorkspace(page, {
+    name: "T3SettledActive",
+    sessions: [
+      { id: "ses_t3_a", title: "Alpha session", time: { created: T0 + 10, updated: T0 + 10, archived: T0 + 60 } },
+      { id: "ses_t3_b", title: "Beta session", time: { created: T0 + 20, updated: T0 + 20 } },
+      { id: "ses_t3_c", title: "Gamma session", time: { created: T0 + 30, updated: T0 + 30 } },
+      { id: "ses_t3_d", title: "Delta session", time: { created: T0 + 40, updated: T0 + 40 } },
+      { id: "ses_t3_e", title: "Epsilon session", time: { created: T0 + 50, updated: T0 + 50 } },
+    ],
+    seed: {
+      tabs: [],
+      settings: { appearance: { tabLayout: "vertical" }, general: { sidebarOrganize: "sessions" } },
+      storage: { "opencode.global.dat:sidebar.t3": { workingShelf: false } },
+    },
+  })
+
+  await mount(page, "ses_t3_b")
+  const rows = sidebar(page).locator("[data-t3-row]")
+  const alpha = row(page, "Alpha session")
+  const beta = row(page, "Beta session")
+
+  await sidebar(page)
+    .locator('[data-shelf="settled"]')
+    .getByRole("button", { name: /Settled/ })
+    .click()
+  await expect(alpha).toHaveAttribute("data-section", "settled")
+  await expect(rows.first()).toContainText("Epsilon session")
+
+  // SAFETY: the mock session stores OpenCode's `time` object plus the optional archive marker this test sets.
+  const alphaArchived = () =>
+    (workspace.sessions.find((item) => item.id === "ses_t3_a")?.time as { archived?: number } | undefined)?.archived
+
+  // Drop between Gamma and Beta, below the two newer rows. The un-archive answer must keep that manual position;
+  // the old code applied the arrangement captured before the move, which sorted the row back to the top.
+  const unarchived = archiveSettled(page, "ses_t3_a")
+  await drag(page, alpha, beta)
+  await expect(alpha).toHaveAttribute("data-section", "active")
+
+  await unarchived
+  await expect.poll(alphaArchived).toBeUndefined()
+  await expect(rows.nth(0)).toContainText("Epsilon session")
+  await expect(rows.nth(1)).toContainText("Delta session")
+  await expect(rows.nth(2)).toContainText("Gamma session")
+  await expect(rows.nth(3)).toContainText("Alpha session")
+  await expect(rows.nth(4)).toContainText("Beta session")
 })
 
 test("an open snooze menu stays usable across the minute tick", async ({ page }) => {
@@ -818,16 +879,19 @@ test("drags rows between Pinned, Active, Settled and Snoozed", async ({ page }) 
   await gamma.getByRole("button", { name: "Session actions" }).click()
   await page.getByRole("menuitem", { name: "Settle", exact: true }).click()
   await expect(gamma).toHaveAttribute("data-section", "settled")
+
+  // SAFETY: the mock session stores OpenCode's `time` object plus the optional archive marker this test sets.
+  const gammaArchived = () =>
+    (workspace.sessions.find((item) => item.id === "ses_t3_c")?.time as { archived?: number } | undefined)?.archived
+
+  const unarchived = archiveSettled(page, "ses_t3_c")
   await drag(page, gamma, beta)
   await expect(gamma).toHaveAttribute("data-section", "pinned")
-  await expect
-    .poll(
-      () =>
-        // SAFETY: the mock session stores OpenCode's `time` object plus the optional archive marker this test sets.
-        (workspace.sessions.find((item) => item.id === "ses_t3_c")?.time as { archived?: number } | undefined)
-          ?.archived,
-    )
-    .toBeUndefined()
+
+  // The archive answer must keep the drop's Pinned placement, not replay the arrangement captured before the pin.
+  await unarchived
+  await expect.poll(gammaArchived).toBeUndefined()
+  await expect(gamma).toHaveAttribute("data-section", "pinned")
 })
 
 test("a pending approval cannot be snoozed from hover or the row menu", async ({ page }) => {
