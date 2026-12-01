@@ -927,13 +927,63 @@ test("a pending approval cannot be snoozed from hover or the row menu", async ({
   await page.keyboard.press("Escape")
 
   // The bulk triage menu also refuses to snooze a selected pending approval.
-  await approval.click({ modifiers: ["Control"] })
+  await approval.click({ modifiers: ["Alt"] })
   await expect(
     sidebar(page).locator('[data-component="t3-selection-bar"]').getByRole("button", { name: "Snooze" }),
   ).toBeDisabled()
 })
 
-test("modified click and shift range build a bulk triage selection", async ({ page }) => {
+test("Ctrl-click settles and un-settles a row without navigating or selecting", async ({ page }) => {
+  const workspace = await mockWorkspace(page, {
+    name: "T3CtrlSettle",
+    sessions: [
+      { id: "ses_t3_a", title: "Alpha session", time: { created: T0, updated: T0 + 10 } },
+      { id: "ses_t3_b", title: "Beta session", time: { created: T0, updated: T0 + 20 } },
+      { id: "ses_t3_c", title: "Gamma session", time: { created: T0, updated: T0 + 30 } },
+    ],
+    seed: {
+      tabs: [],
+      settings: { appearance: { tabLayout: "vertical" }, general: { sidebarOrganize: "sessions" } },
+      storage: { "opencode.global.dat:sidebar.t3": { workingShelf: false } },
+    },
+  })
+
+  await mount(page, "ses_t3_a")
+  const settled = sidebar(page).locator('[data-shelf="settled"]')
+  const bar = sidebar(page).locator('[data-component="t3-selection-bar"]')
+  const active = sidebar(page).locator('[data-t3-row][data-section="active"]')
+
+  // SAFETY: the archive handler mutates this fixture's optional `time.archived`; no other shape is read here.
+  const betaTime = () =>
+    workspace.sessions.find((session) => session.id === "ses_t3_b")?.time as { archived?: number } | undefined
+
+  // Ctrl-click uses the native archive operation, then the row leaves Active for Settled.
+  const settling = archiveSettled(page, "ses_t3_b")
+  await row(page, "Beta session").click({ modifiers: ["Control"] })
+  await settling
+
+  await expect(row(page, "Beta session")).toHaveCount(0)
+  await expect(settled.getByRole("button", { name: /Settled/ })).toContainText("1")
+  await expect.poll(() => betaTime()?.archived).toEqual(expect.any(Number))
+  // The gesture is a Settle toggle, not a navigation or a selection click.
+  await expect(page.getByRole("heading", { name: "Alpha session", level: 1 })).toBeVisible()
+  await expect(bar).toHaveCount(0)
+
+  // Ctrl-clicking the Settled row reverses it into Active, above the newer rows it was settled between.
+  await settled.getByRole("button", { name: /Settled/ }).click()
+  await expect(row(page, "Beta session")).toHaveAttribute("data-section", "settled")
+
+  const unsettled = archiveSettled(page, "ses_t3_b")
+  await row(page, "Beta session").click({ modifiers: ["Control"] })
+  await unsettled
+
+  await expect(row(page, "Beta session")).toHaveAttribute("data-section", "active")
+  await expect.poll(() => betaTime()?.archived).toBeUndefined()
+  await expect(page.getByRole("heading", { name: "Alpha session", level: 1 })).toBeVisible()
+  await expect(active.first()).toContainText("Beta session")
+})
+
+test("Alt-click and shift range build a bulk triage selection", async ({ page }) => {
   await mockWorkspace(page, {
     name: "T3Bulk",
     sessions: [
@@ -952,8 +1002,8 @@ test("modified click and shift range build a bulk triage selection", async ({ pa
   const bar = sidebar(page).locator('[data-component="t3-selection-bar"]')
   const settled = sidebar(page).locator('[data-shelf="settled"]')
 
-  // Ctrl-clicking a second row also selects the open row, then the Shift range adds the third.
-  await row(page, "Beta session").click({ modifiers: ["Control"] })
+  // Alt-clicking a second row also selects the open row, then the Shift range adds the third.
+  await row(page, "Beta session").click({ modifiers: ["Alt"] })
   await row(page, "Gamma session").click({ modifiers: ["Shift"] })
   await expect(bar).toContainText("3 selected")
   await expect(rows.first()).toHaveAttribute("data-selected", "")
@@ -1091,25 +1141,25 @@ test("bulk pin, unpin and un-settle act on the selected sections", async ({ page
   const bar = sidebar(page).locator('[data-component="t3-selection-bar"]')
   const settled = sidebar(page).locator('[data-shelf="settled"]')
 
-  // Ctrl-clicking Beta adds the open Alpha row; Pin applies to both, and the bar offers Unpin afterwards.
-  await row(page, "Beta session").click({ modifiers: ["Control"] })
+  // Alt-clicking Beta adds the open Alpha row; Pin applies to both, and the bar offers Unpin afterwards.
+  await row(page, "Beta session").click({ modifiers: ["Alt"] })
   await expect(bar).toContainText("2 selected")
   await bar.getByRole("button", { name: "Pin", exact: true }).click()
   await expect(sidebar(page).locator('[data-t3-row][data-section="pinned"]')).toHaveCount(2)
 
-  await row(page, "Beta session").click({ modifiers: ["Control"] })
+  await row(page, "Beta session").click({ modifiers: ["Alt"] })
   await expect(bar).toContainText("2 selected")
   await bar.getByRole("button", { name: "Unpin", exact: true }).click()
   await expect(sidebar(page).locator('[data-t3-row][data-section="pinned"]')).toHaveCount(0)
 
-  await row(page, "Beta session").click({ modifiers: ["Control"] })
+  await row(page, "Beta session").click({ modifiers: ["Alt"] })
   await row(page, "Gamma session").click({ modifiers: ["Shift"] })
   await bar.getByRole("button", { name: "Settle", exact: true }).click()
   await expect(settled.getByRole("button", { name: /Settled/ })).toContainText("3")
   await settled.getByRole("button", { name: /Settled/ }).click()
 
   // The same range in Settled offers the native un-archive as a bulk action.
-  await row(page, "Alpha session").click({ modifiers: ["Control"] })
+  await row(page, "Alpha session").click({ modifiers: ["Alt"] })
   await row(page, "Gamma session").click({ modifiers: ["Shift"] })
   await expect(bar).toContainText("3 selected")
   await bar.getByRole("button", { name: "Un-settle", exact: true }).click()

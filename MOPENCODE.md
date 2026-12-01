@@ -206,7 +206,9 @@ New session actions are unchanged; the T3 list replaces only the session content
   onto Settled archives, and a drop onto Active unpins, wakes or un-settles. The zero-height
   boundaries above Pinned and Active and the Settled header are drop targets, so a row can move
   between sections without opening its menu.
-- **Multi-select and sweeps** — Ctrl/Cmd-click adds or removes a row and starts from the open row;
+- **Settle toggle and multi-select** — Ctrl-click settles a row, or un-settles a settled row back
+  into Active at its un-settle anchor; the rest of the gesture never navigates, opens the row menu
+  or changes the selection. Cmd/Alt-click adds or removes a row and starts from the open row;
   Shift-click or Shift-pointer-sweep adds a visible range; a row action press-and-drag such as
   Settle, Un-settle or Wake applies that action across the same-section range. The selection bar
   bulk-pins, unpins, settles, un-settles, snoozes, wakes, marks read and undoes the whole batch.
