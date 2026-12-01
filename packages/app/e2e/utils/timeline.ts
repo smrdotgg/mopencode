@@ -14,6 +14,7 @@ import type { TimelineDetail } from "@opencode/session-ui/timeline/detail"
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test"
 import { Schema } from "effect"
 import { SERVER, seed, sessionHref } from "./app"
+import { historicalLayoutSettings } from "./historical-layout"
 import { mockOpenCodeServer, type MockServerConfig } from "./mock-server"
 import { installSseTransport } from "./sse-transport"
 import { expectSessionReady } from "./waits"
@@ -260,20 +261,25 @@ export async function setupTimeline(
   })
 
   if (input.tabs) await seed(page, { tabs: input.tabs })
-  await page.addInitScript((settings) => {
-    localStorage.setItem(
-      "settings.v3",
-      JSON.stringify({
-        general: {
-          editToolPartsExpanded: false,
-          shellToolPartsExpanded: false,
-          showReasoningSummaries: false,
-          showSessionProgressBar: true,
-          ...settings,
-        },
-      }),
-    )
-  }, input.settings ?? {})
+  await page.addInitScript(
+    ({ layout, settings }) => {
+      localStorage.setItem(
+        "settings.v3",
+        JSON.stringify({
+          appearance: layout.appearance,
+          general: {
+            ...layout.general,
+            editToolPartsExpanded: false,
+            shellToolPartsExpanded: false,
+            showReasoningSummaries: false,
+            showSessionProgressBar: true,
+            ...settings,
+          },
+        }),
+      )
+    },
+    { layout: historicalLayoutSettings, settings: input.settings ?? {} },
+  )
 
   if (input.locale) {
     await page.addInitScript((locale) => {

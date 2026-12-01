@@ -15,9 +15,14 @@ import {
 import { mockOpenCodeServer, mockServers } from "../utils/mock-server"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { mockRemoteServer, mockWorkspace, newSessionLocation } from "../utils/workspace"
+import { historicalLayoutSettings } from "../utils/historical-layout"
 import { APP_READY_TIMEOUT, expectAppVisible } from "../utils/waits"
 
 test.use({ serviceWorkers: "block" })
+
+test.beforeEach(async ({ page }) => {
+  await seed(page, { settings: historicalLayoutSettings })
+})
 
 const row = (page: Page, title: string) =>
   page.locator('[data-component="home-session-row"]').filter({ hasText: title })

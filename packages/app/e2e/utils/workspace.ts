@@ -13,6 +13,7 @@ import {
   type SeedInput,
   type TabSeed,
 } from "./app"
+import { historicalLayoutSettings } from "./historical-layout"
 import { mockOpenCodeServer, type MockServerConfig } from "./mock-server"
 import { APP_READY_TIMEOUT, expectSessionTitle } from "./waits"
 
@@ -49,9 +50,7 @@ export async function mockWorkspace(page: Page, input: WorkspaceInput) {
     sessions,
   })
 
-  const settings = input.freshLayout
-    ? input.seed?.settings
-    : { appearance: { tabLayout: "horizontal" }, ...input.seed?.settings }
+  const settings = input.freshLayout ? input.seed?.settings : { ...historicalLayoutSettings, ...input.seed?.settings }
 
   await seed(page, {
     usedProjects: { local: [projectID] },

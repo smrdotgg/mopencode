@@ -4,8 +4,13 @@ import { openWithDirection } from "../utils/direction"
 import { mockOpenCodeServer } from "../utils/mock-server"
 import { fixture, installStressSessionTabs, mockStressTimeline, pageMessages } from "../utils/session-fixture"
 import { fileDiff, openSession } from "../utils/workspace"
+import { historicalLayoutSettings } from "../utils/historical-layout"
 
 const cors = { "access-control-allow-origin": "*" }
+
+test.beforeEach(async ({ page }) => {
+  await seed(page, { settings: historicalLayoutSettings })
+})
 
 for (const custom of [false, true]) {
   test(`summary toggle ${custom ? "custom" : "default"} shortcut follows the active session`, async ({ page }) => {

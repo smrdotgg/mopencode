@@ -11,6 +11,7 @@ import {
   sessionHref,
   type TabSeed,
 } from "../utils/app"
+import { historicalLayoutSettings } from "../utils/historical-layout"
 import { mockServers, type MockServerConfig } from "../utils/mock-server"
 import { expectSessionTitle } from "../utils/waits"
 
@@ -79,7 +80,7 @@ async function setup(
     [REMOTE_SERVER]: { ...config(REMOTE_SERVER, "Server B", directoryB, [sessionB]), ...input.b },
   })
 
-  await seed(page, { servers: [REMOTE_SERVER], tabs: input.tabs })
+  await seed(page, { servers: [REMOTE_SERVER], tabs: input.tabs, settings: historicalLayoutSettings })
 
   const listed = (origin: string, directory: string) =>
     expect

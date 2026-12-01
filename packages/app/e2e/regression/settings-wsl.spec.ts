@@ -1,6 +1,7 @@
 import { base64Encode } from "@opencode/util/encode"
 import { expect, test, type Locator } from "@playwright/test"
-import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, provider, session } from "../utils/app"
+import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, provider, seed, session } from "../utils/app"
+import { historicalLayoutSettings } from "../utils/historical-layout"
 import { mockOpenCodeServer, mockServers } from "../utils/mock-server"
 import { expectSessionTitle } from "../utils/waits"
 
@@ -249,6 +250,7 @@ test("WSL session and draft tabs outlive the plugin going away until the server 
   }
 
   await mockServers(page, { [SERVER]: { ...config, sessions: [] }, [REMOTE_SERVER]: config })
+  await seed(page, { settings: historicalLayoutSettings })
   const href = `/server/${base64Encode("wsl:Ubuntu")}/session/${wsl.id}`
   await page.goto(
     `/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: SERVER, mode: "ready", wsl: REMOTE_SERVER, path: href })}`,
@@ -301,6 +303,7 @@ test("an SSH host that asks for sign-in again opens the dialog once per selected
   }
 
   await mockServers(page, { [SERVER]: { ...config, sessions: [] }, [REMOTE_SERVER]: config })
+  await seed(page, { settings: historicalLayoutSettings })
   const path = `/server/${base64Encode("ssh:box")}/session/${box.id}`
   await page.goto(
     `/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: SERVER, mode: "ready", ssh: REMOTE_SERVER, path })}`,
