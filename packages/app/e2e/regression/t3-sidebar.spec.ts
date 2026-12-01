@@ -1422,6 +1422,7 @@ test("expands a bottom shelf upward, capped at half the rail with its own scroll
 
     const railBox = await box(rail)
     const dockBox = await box(dock)
+
     const bodyState = await body.evaluate((element) => ({
       scrollable: element.scrollHeight > element.clientHeight + 1,
       height: element.clientHeight,
