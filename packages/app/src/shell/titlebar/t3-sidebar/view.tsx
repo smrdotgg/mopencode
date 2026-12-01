@@ -3,6 +3,7 @@ import { Portal } from "solid-js/web"
 import { createStore } from "solid-js/store"
 import { Key } from "@solid-primitives/keyed"
 import { createEventListener } from "@solid-primitives/event-listener"
+import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { ActivityRing } from "@opencode/ui/activity-ring"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
@@ -138,6 +139,7 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
   const [searchQuery, setSearchQuery] = createSignal("")
   const [searchIndex, setSearchIndex] = createSignal(-1)
   const [settledLimit, setSettledLimit] = createSignal(SETTLED_INITIAL)
+  const [railHeight, setRailHeight] = createSignal(0)
   const [clock, setClock] = createSignal(Date.now())
   const [workingStates, setWorkingStates] = createSignal(new Map<string, T3WorkingState>())
 
@@ -367,8 +369,6 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
 
   const working = (row: T3Row) => workingStates().get(row.input.key)?.working ?? row.input.status === "working"
 
-  const returnedAt = (row: T3Row) => workingStates().get(row.input.key)?.returnedAt
-
   const sections = createMemo(() =>
     partitionRows({
       rows: rows(),
@@ -384,7 +384,6 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
       },
       workingShelf: state.workingShelf(),
       working,
-      returnedAt,
     }),
   )
 
@@ -412,6 +411,29 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
   })
 
   const shelfExpanded = (shelf: T3Shelf) => state.state.shelves[shelf]
+
+  // The bottom dock shares at most half the rail, so an expanded accordion always leaves Recents usable.
+  const shelfDockCap = () => (railHeight() > 0 ? Math.floor(railHeight() / 2) : 0)
+
+  // Open shelves split the dock's body budget evenly; each list then scrolls inside its share.
+  const shelfBodyCap = () => {
+    const cap = shelfDockCap()
+
+    if (cap === 0) return
+
+    const sectionCount =
+      1 + ((sections().working?.length ?? 0) > 0 ? 1 : 0) + ((sections().snoozed?.length ?? 0) > 0 ? 1 : 0)
+
+    const expandedCount =
+      ((sections().working?.length ?? 0) > 0 && shelfExpanded("working") ? 1 : 0) +
+      ((sections().snoozed?.length ?? 0) > 0 && shelfExpanded("snoozed") ? 1 : 0) +
+      ((sections().settled?.length ?? 0) > 0 && shelfExpanded("settled") ? 1 : 0)
+
+    // Dock 4px top padding, 28px headers, and 2px gaps (Tailwind's 0.25rem spacing).
+    const chrome = 4 + sectionCount * 28 + (sectionCount - 1) * 2
+
+    return `${Math.max(0, Math.floor((cap - chrome) / Math.max(1, expandedCount)))}px`
+  }
 
   const workingRows = createMemo(() =>
     visibleShelfRows({ rows: sections().working ?? [], expanded: shelfExpanded("working"), routeKey: routeKey() }),
@@ -766,17 +788,10 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
     const before = ordered[index - 1]
     const after = ordered[index + 1]
 
-    return activeOrderKeyBetween(
-      before ? activeOrderKeyOf(before) : null,
-      after ? activeOrderKeyOf(after) : null,
-    )
+    return activeOrderKeyBetween(before ? activeOrderKeyOf(before) : null, after ? activeOrderKeyOf(after) : null)
   }
 
-  const moveActiveTo = (current: readonly string[], next: readonly string[]) => {
-    const moved = next.find((key, index) => key !== current[index])
-
-    if (!moved) return
-
+  const moveActiveTo = (moved: string, next: readonly string[]) => {
     const orderKey = activeOrderKeyFor(moved, next)
 
     if (orderKey) state.setActiveOrder(moved, orderKey)
@@ -914,8 +929,8 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
     return [
       ...(sections().pinned ?? []).map((row) => row.input.key),
       ...(sections().active ?? []).map((row) => row.input.key),
-      ...(workingRows() ?? []).map((row) => row.input.key),
       ...(snoozedRows() ?? []).map((row) => row.input.key),
+      ...(workingRows() ?? []).map((row) => row.input.key),
       ...(settledRows() ?? []).map((row) => row.input.key),
     ]
   })
@@ -1315,7 +1330,7 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
 
       if (zone) return zone
 
-      if (element.closest('[data-shelf="settled"]')) return "zone:settled"
+      if (element.closest('[data-shelf-section="settled"]')) return "zone:settled"
     }
   }
 
@@ -1339,7 +1354,7 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
     const keys = activeKeys().filter((key) => key !== entry.key)
     const ordered = [...keys]
     ordered.splice(Math.min(Math.max(index, 0), ordered.length), 0, entry.key)
-    const orderKey = state.workingShelf() ? undefined : activeOrderKeyFor(entry.key, ordered)
+    const orderKey = activeOrderKeyFor(entry.key, ordered)
 
     // The drop's manual position is part of the arrangement the un-archive leaves behind, so a late archive
     // confirmation cannot restore the pre-drop order.
@@ -1413,11 +1428,11 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
     }
 
     if (from === "active") {
-      if (state.workingShelf()) return
       const keys = activeKeys()
       const index = activeDropIndex(keys, zone, target)
 
-      if (index !== -1) moveActiveTo(keys, arrayMove([...keys], keys.indexOf(source), Math.min(index, keys.length - 1)))
+      if (index !== -1)
+        moveActiveTo(source, arrayMove([...keys], keys.indexOf(source), Math.min(index, keys.length - 1)))
 
       return
     }
@@ -1730,7 +1745,7 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
               {language.t("sidebar.recent.moveDown")}
             </Menu.Item>
           </Show>
-          <Show when={!state.workingShelf() && section() === "active"}>
+          <Show when={section() === "active"}>
             <Menu.Separator />
             <Menu.Item disabled={!canMoveActive(value, -1)} onSelect={() => moveActive(value, -1)}>
               {language.t("sidebar.recent.moveUp")}
@@ -2308,7 +2323,13 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
   )
 
   return (
-    <div class="flex min-h-0 flex-1 flex-col" data-component="t3-sidebar">
+    <div
+      ref={(element) => {
+        createResizeObserver(element, () => setRailHeight(element.getBoundingClientRect().height))
+      }}
+      class="flex min-h-0 flex-1 flex-col"
+      data-component="t3-sidebar"
+    >
       <div class="flex shrink-0 flex-col gap-1.5 pb-1">
         <Show when={projectOptions().length > 0}>
           <Menu>
@@ -2499,61 +2520,6 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
               </Button>
             </div>
           </Show>
-
-          <Show when={(sections().working?.length ?? 0) > 0}>
-            <ShelfHeader
-              shelf="working"
-              label={language.t("sidebar.t3.section.working")}
-              count={sections().working?.length ?? 0}
-              expanded={shelfExpanded("working")}
-              working
-              push
-              onToggle={() => state.toggleShelf("working")}
-            />
-            {renderKeys(workingVisibleKeys(), "working")}
-          </Show>
-
-          <Show when={(sections().snoozed?.length ?? 0) > 0}>
-            <ShelfHeader
-              shelf="snoozed"
-              label={language.t("sidebar.t3.section.snoozed")}
-              count={sections().snoozed?.length ?? 0}
-              expanded={shelfExpanded("snoozed")}
-              push={sections().working.length === 0}
-              onToggle={() => state.toggleShelf("snoozed")}
-            />
-            {renderKeys(snoozedVisibleKeys(), "snoozed")}
-          </Show>
-
-          <div class="shrink-0">
-            <ShelfHeader
-              shelf="settled"
-              label={language.t("sidebar.t3.section.settled")}
-              count={sections().settled?.length ?? 0}
-              more={source.archivedMore()}
-              expanded={shelfExpanded("settled")}
-              push={sections().working.length === 0 && sections().snoozed.length === 0}
-              dropTarget={dragTarget}
-              onToggle={() => state.toggleShelf("settled")}
-            />
-            {renderKeys(settledVisibleKeys(), "settled")}
-            <Show when={shelfExpanded("settled") && (hiddenSettled() > 0 || source.archivedMore())}>
-              <Button
-                variant="ghost-muted"
-                size="small"
-                class="ms-1 w-full justify-start gap-1.5 px-2 focus-visible:-outline-offset-2"
-                onClick={() => {
-                  setSettledLimit((value) => value + SETTLED_PAGE)
-                  source.loadMoreArchived()
-                }}
-              >
-                <Icon name="chevron-down" class="shrink-0" />
-                {language.t("sidebar.t3.moreSettled", {
-                  count: String(hiddenSettled() > 0 ? Math.min(hiddenSettled(), SETTLED_PAGE) : SETTLED_PAGE),
-                })}
-              </Button>
-            </Show>
-          </div>
         </Show>
 
         <Show when={!searching() && source.failed()}>
@@ -2564,6 +2530,103 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
           </div>
         </Show>
       </div>
+
+      <Show when={!searching()}>
+        <div
+          data-t3-shelf-dock
+          class="flex min-h-0 shrink-0 flex-col gap-0.5 overflow-hidden pt-1"
+          style={{ "max-height": shelfDockCap() > 0 ? `${shelfDockCap()}px` : undefined }}
+        >
+          <Show when={(sections().snoozed?.length ?? 0) > 0}>
+            <div data-shelf-section="snoozed" class="flex min-h-0 flex-col">
+              <Show when={snoozedVisibleKeys().length > 0}>
+                <div
+                  data-shelf-body="snoozed"
+                  data-scrollable
+                  class="min-h-0 overflow-y-auto"
+                  style={{ "max-height": shelfBodyCap() }}
+                >
+                  {renderKeys(snoozedVisibleKeys(), "snoozed")}
+                </div>
+              </Show>
+              <ShelfHeader
+                shelf="snoozed"
+                label={language.t("sidebar.t3.section.snoozed")}
+                count={sections().snoozed?.length ?? 0}
+                expanded={shelfExpanded("snoozed")}
+                onToggle={() => state.toggleShelf("snoozed")}
+              />
+            </div>
+          </Show>
+
+          <Show when={(sections().working?.length ?? 0) > 0}>
+            <div data-shelf-section="working" class="flex min-h-0 flex-col">
+              <Show when={workingVisibleKeys().length > 0}>
+                <div
+                  data-shelf-body="working"
+                  data-scrollable
+                  class="min-h-0 overflow-y-auto"
+                  style={{ "max-height": shelfBodyCap() }}
+                >
+                  {renderKeys(workingVisibleKeys(), "working")}
+                </div>
+              </Show>
+              <ShelfHeader
+                shelf="working"
+                label={language.t("sidebar.t3.section.working")}
+                count={sections().working?.length ?? 0}
+                expanded={shelfExpanded("working")}
+                working
+                badge
+                onToggle={() => state.toggleShelf("working")}
+              />
+            </div>
+          </Show>
+
+          <div data-shelf-section="settled" class="flex min-h-0 flex-col">
+            <Show
+              when={
+                settledVisibleKeys().length > 0 ||
+                (shelfExpanded("settled") && (hiddenSettled() > 0 || source.archivedMore()))
+              }
+            >
+              <div
+                data-shelf-body="settled"
+                data-scrollable
+                class="min-h-0 overflow-y-auto"
+                style={{ "max-height": shelfBodyCap() }}
+              >
+                {renderKeys(settledVisibleKeys(), "settled")}
+                <Show when={shelfExpanded("settled") && (hiddenSettled() > 0 || source.archivedMore())}>
+                  <Button
+                    variant="ghost-muted"
+                    size="small"
+                    class="ms-1 w-full justify-start gap-1.5 px-2 focus-visible:-outline-offset-2"
+                    onClick={() => {
+                      setSettledLimit((value) => value + SETTLED_PAGE)
+                      source.loadMoreArchived()
+                    }}
+                  >
+                    <Icon name="chevron-down" class="shrink-0" />
+                    {language.t("sidebar.t3.moreSettled", {
+                      count: String(hiddenSettled() > 0 ? Math.min(hiddenSettled(), SETTLED_PAGE) : SETTLED_PAGE),
+                    })}
+                  </Button>
+                </Show>
+              </div>
+            </Show>
+            <ShelfHeader
+              shelf="settled"
+              label={language.t("sidebar.t3.section.settled")}
+              count={sections().settled?.length ?? 0}
+              more={source.archivedMore()}
+              expanded={shelfExpanded("settled")}
+              dropTarget={dragTarget}
+              onToggle={() => state.toggleShelf("settled")}
+            />
+          </div>
+        </div>
+      </Show>
 
       <Show when={selection.keys.length > 0}>
         <div
@@ -2679,8 +2742,8 @@ function ShelfHeader(props: {
   more?: boolean
   expanded: boolean
   working?: boolean
-  /** Pushes the first visible shelf to the bottom, as T3 does. */
-  push?: boolean
+  /** A count pill, so the Working count stays readable while the shelf is collapsed. */
+  badge?: boolean
   /** The current drag target id, so the Settled header can show its drop highlight. */
   dropTarget?: () => string | undefined
   onToggle: () => void
@@ -2690,8 +2753,6 @@ function ShelfHeader(props: {
       data-t3-dropzone={props.shelf === "settled" ? "zone:settled" : undefined}
       class="group/shelf flex h-7 shrink-0 items-center rounded-[6px] pe-1"
       classList={{
-        "mt-2": !props.push,
-        "mt-auto": props.push,
         "bg-v2-overlay-simple-overlay-hover":
           props.shelf === "settled" && props.dropTarget?.() === `zone:${props.shelf}`,
       }}
@@ -2711,7 +2772,14 @@ function ShelfHeader(props: {
           classList={{ "-rotate-90 rtl:rotate-90": !props.expanded }}
         />
         <span class="min-w-0 truncate">{props.label}</span>
-        <span class="shrink-0 font-normal tabular-nums text-v2-text-text-faint">
+        <span
+          class="shrink-0 tabular-nums"
+          classList={{
+            "inline-flex h-4 items-center rounded-[2px] bg-v2-background-bg-layer-03 px-1 text-[11px] leading-text-tight font-[530] text-v2-text-text-muted":
+              !!props.badge,
+            "font-normal text-v2-text-text-faint": !props.badge,
+          }}
+        >
           {props.count}
           {props.more ? "+" : ""}
         </span>

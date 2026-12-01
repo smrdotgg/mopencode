@@ -412,10 +412,6 @@ export function observeWorking(input: {
   return { states, nextDeadline }
 }
 
-function latestTimestamp(...values: Array<number | undefined>) {
-  return Math.max(...values.flatMap((value) => (value === undefined ? [] : [value])))
-}
-
 export function partitionRows(input: {
   rows: readonly T3Row[]
   pinned: (key: string) => boolean
@@ -424,8 +420,6 @@ export function partitionRows(input: {
   workingShelf: boolean
   /** Overrides the Working shelf, including the exit grace. Defaults to the row's status. */
   working?: (row: T3Row) => boolean
-  /** When the row last returned from Working, for Active's recent-return order. */
-  returnedAt?: (row: T3Row) => number | undefined
 }): T3Sections {
   const pinned = input.rows.filter((row) => !row.state.archived && !row.state.snoozed && input.pinned(row.input.key))
 
@@ -444,18 +438,6 @@ export function partitionRows(input: {
     (row) => !row.state.archived && !row.state.snoozed && !input.pinned(row.input.key) && inWorkingShelf(row),
   )
 
-  const activeSorted = input.workingShelf
-    ? active.toSorted((left, right) => {
-        const recency = (row: T3Row) => latestTimestamp(row.input.updated, row.input.idle, input.returnedAt?.(row))
-
-        return (
-          recency(right) - recency(left) ||
-          left.input.id.localeCompare(right.input.id) ||
-          left.input.key.localeCompare(right.input.key)
-        )
-      })
-    : sortActiveRows(active)
-
   return {
     pinned: pinned.toSorted(
       (left, right) =>
@@ -463,7 +445,7 @@ export function partitionRows(input: {
         right.input.updated - left.input.updated ||
         left.input.id.localeCompare(right.input.id),
     ),
-    active: activeSorted,
+    active: sortActiveRows(active),
     working: working.toSorted(
       (left, right) =>
         Math.max(right.input.created, right.input.updated) - Math.max(left.input.created, left.input.updated) ||
