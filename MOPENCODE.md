@@ -187,25 +187,29 @@ New session actions are unchanged; the T3 list replaces only the session content
 
 - **Pinned** — a new pin goes on top (T3), rows drag to reorder, and the same pins are shared with
   the Recent layout. Moving a pin is undoable.
-- **Active** — recently returned sessions first. With the Working section off, Active uses T3's
-  fractional manual order keys and the same drag/menu ordering. A reopened row is anchored at its
-  un-settle time; implied order keys survive restarts.
+- **Active** — T3's fractional manual order keys, in both Working modes: an unarranged row keeps
+  its implied newest-first key, and a dragged or moved row stays where it was put while Working is
+  shown. A reopened row is anchored at its un-settle time; implied order keys survive restarts.
 - **Working** — sessions whose own or child status is running, ordered by recent activity, with a
-  two-second exit grace before a stopped run returns to Active. The shelf is collapsed by default,
-  shows its count, and always keeps the open session visible.
+  two-second exit grace before a stopped run returns to Active. It docks directly above Settled,
+  keeps a count badge readable while collapsed, and always keeps the open session visible.
 - **Snoozed** — 1 hour, 3 hours, this evening, tomorrow, next week, indefinitely, or a custom
   duration/date and time. Rows show a compact wake label. A new question, approval, failure or
   user message from another client ends a snooze early and shows Woke until the row is visited.
-- **Settled** — native OpenCode archive, newest first, paged 10 at a time and 25 more per step.
-  Settling clears pins, snoozes and manual order; un-settling anchors the row above saved Active
-  order. Both are undoable.
+- **Settled** — native OpenCode archive, newest first, paged 10 at a time and 25 more per step. It
+  is the bottom-most shelf, directly below Working. Settling clears pins, snoozes and manual order;
+  un-settling anchors the row above saved Active order. Both are undoable.
+- **Bottom dock** — Working and Settled, plus Snoozed when it has rows, live in a bottom-anchored
+  dock below Recents instead of at the end of the Recents scroll content. Each shelf expands upward
+  above its own header; open shelves share at most half the rail, scroll long lists internally, and
+  keep Working directly above Settled. Recents keeps the other half at normal and short heights.
 - **Drafts** — open composer drafts stay reachable above the session sections with their discard
   action.
-- **Drag and drop** — Pinned and manual Active reorder by pointer with the same fractional order
-  keys as the menus. A drop onto Pinned pins (and wakes or un-settles first when needed), a drop
-  onto Settled archives, and a drop onto Active unpins, wakes or un-settles. The zero-height
-  boundaries above Pinned and Active and the Settled header are drop targets, so a row can move
-  between sections without opening its menu.
+- **Drag and drop** — Pinned and Active reorder by pointer with the same fractional order keys as
+  the menus. A drop onto Pinned pins (and wakes or un-settles first when needed), a drop onto
+  Settled archives, and a drop onto Active unpins, wakes or un-settles. The zero-height boundaries
+  above Pinned and Active and the Settled header are drop targets, so a row can move between
+  sections without opening its menu.
 - **Settle toggle and multi-select** — Ctrl-click settles a row, or un-settles a settled row back
   into Active at its un-settle anchor; the rest of the gesture never navigates, opens the row menu
   or changes the selection. Cmd/Alt-click adds or removes a row and starts from the open row;
@@ -265,7 +269,7 @@ The port was checked against T3's `apps/web/src/components/Sidebar.tsx`, `Sideba
   menu) instead of T3's contenteditable title. The hover preview is a lightweight overlay built
   from real session, project and Location data; T3's host-pressure, terminal-status and per-row
   runtime-error lines have no corresponding OpenCode session fields.
-- **Cross-section drag and pointer sweeps.** Pinned/manual Active reorder by pointer, Pinned,
+- **Cross-section drag and pointer sweeps.** Pinned and Active reorder by pointer, Pinned,
   Settled and Active accept cross-section drops, and row action buttons sweep a same-section range.
   T3 also drags a multi-selection as one unit and projects an optimistic server placement while the
   request is in flight; this rail keeps the per-row move and the native archive response because
@@ -301,9 +305,11 @@ bun run --cwd packages/app test:unit -- src/shell/titlebar/t3-sidebar/model.test
 The e2e spec mounts the real app on the Windows desktop fixture, mocks the server, and checks the
 permanent rail's default layout, sections, statuses, search, paging refresh, pin persistence,
 snooze/wake, settle/un-settle and Undo, the stale-reconcile archive race, approval snooze refusal,
-native row actions, manual Active and pinned drag ordering, cross-section drops, project query and
-scope persistence, modified-click/Shift selection and pointer/action sweeps, bulk pin/unpin and
-un-archive, file drops, rich row/preview data and double-click rename.
+native row actions, manual Active and pinned drag ordering, the bottom dock order and sticky
+behavior, capped upward expansion at normal and short heights, the collapsed Working count,
+cross-section drops, project query and scope persistence, modified-click/Shift selection and
+pointer/action sweeps, bulk pin/unpin and un-archive, file drops, rich row/preview data and
+double-click rename.
 
 ## Session sidebar in the terminal TUI
 
