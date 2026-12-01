@@ -169,21 +169,24 @@ describe("sections", () => {
     expect(sections.pinned.map((item) => item.input.id)).toEqual(["b", "c", "a"])
   })
 
-  test("Active follows the latest return, then updated activity", () => {
+  test("Active keeps the manual order while the Working shelf is on", () => {
     const rows = [
-      row("a", {}, { updated: NOW - 5000 }),
-      row("b", {}, { updated: NOW - 1000 }),
-      row("c", {}, { updated: NOW - 9000 }),
+      row("a", { activeOrderKey: "m" }, { updated: NOW }),
+      row("b", { activeOrderKey: "d" }, { updated: NOW - 9_000 }),
+      row("c", { activeOrderKey: "p" }, { updated: NOW - 5_000 }),
+      row("work", {}, { status: "working" }),
     ]
 
     const sections = partitionRows({
       rows,
       pinned: () => false,
       workingShelf: true,
-      returnedAt: (value) => (value.input.id === "c" ? NOW : undefined),
+      working: (value) => value.input.id === "work",
     })
 
-    expect(sections.active.map((item) => item.input.id)).toEqual(["c", "b", "a"])
+    // Activity recency does not override a saved placement, even while Working is a separate shelf.
+    expect(sections.active.map((item) => item.input.id)).toEqual(["b", "a", "c"])
+    expect(sections.working.map((item) => item.input.id)).toEqual(["work"])
   })
 
   test("Working off keeps working rows in manually ordered Active", () => {
