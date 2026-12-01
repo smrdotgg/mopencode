@@ -1,5 +1,6 @@
 import { expect, type Page } from "@playwright/test"
-import { NO_PROVIDER, project, sessionHref } from "./app"
+import { NO_PROVIDER, project, seed, sessionHref } from "./app"
+import { historicalLayoutSettings } from "./historical-layout"
 import { mockOpenCodeServer } from "./mock-server"
 import { APP_READY_TIMEOUT } from "./waits"
 
@@ -37,6 +38,8 @@ export async function openCommandPalette(page: Page, home = false) {
 }
 
 export async function openPaletteWorkspace(page: Page, home = false, sessions = [paletteSession]) {
+  await seed(page, { settings: historicalLayoutSettings })
+
   const mock = await mockOpenCodeServer(page, {
     directory: paletteSession.directory,
     project: project({ id: paletteSession.projectID, directory: paletteSession.directory, name: "command-palette" }),

@@ -16,8 +16,13 @@ import {
 } from "../utils/timeline"
 import { expectSessionTitle } from "../utils/waits"
 import { mockRemoteServer, mockWorkspace, openSession } from "../utils/workspace"
+import { historicalLayoutSettings } from "../utils/historical-layout"
 
 const tabs = (page: Page) => page.locator('[data-slot="titlebar-tabs"] a')
+
+test.beforeEach(async ({ page }) => {
+  await seed(page, { settings: historicalLayoutSettings })
+})
 
 for (const direction of ["ltr", "rtl"] as const) {
   test(`session header groups controls and exposes session details in ${direction}`, async ({ page }) => {

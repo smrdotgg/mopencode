@@ -709,7 +709,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
             const isGroupedSidebarList = () =>
               tabGroupsEnabled() &&
               settings.appearance.tabLayout() !== "inbox" &&
-              settings.general.sidebarOrganize() === "list"
+              (settings.general.sidebarOrganize() === "list" || settings.general.sidebarOrganize() === "tabs")
 
             return (
               <TabGroupsProvider currentTab={currentTab}>

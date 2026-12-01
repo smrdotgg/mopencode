@@ -14,6 +14,7 @@ import {
   session,
   sessionHref,
 } from "../utils/app"
+import { historicalLayoutSettings } from "../utils/historical-layout"
 import { openFileLauncher, reviewTabs } from "../utils/side-panel"
 import { mockServers } from "../utils/mock-server"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
@@ -28,6 +29,10 @@ const b = { id: "ses_tab_b", title: "Tab B session" }
 const c = { id: "ses_tab_c", title: "Tab C session" }
 
 test.use({ serviceWorkers: "block" })
+
+test.beforeEach(async ({ page }) => {
+  await seed(page, { settings: historicalLayoutSettings })
+})
 
 test("recently closed shows ten sessions and searches older closures in close order", async ({ page }) => {
   const sessions = Array.from({ length: 100 }, (_, index) => ({
@@ -2219,6 +2224,7 @@ async function twoServers(
   await seed(page, {
     servers: [REMOTE_SERVER],
     tabs: [input.a[0]!.id, { session: input.b[0]!.id, server: REMOTE_SERVER }],
+    settings: historicalLayoutSettings,
   })
 }
 
@@ -3384,7 +3390,7 @@ test("tab groups reorder without color drift, collapse and auto-expand on naviga
     tabs: [localOne.id, localTwo.id, localThree.id, { session: remoteOne.id, server: REMOTE_SERVER }],
     settings: {
       appearance: { tabLayout: "vertical", sidebarOpen: true },
-      general: { tabGroups: true, sidebarOrganize: "list" },
+      general: { tabGroups: true, sidebarOrganize: "tabs" },
     },
   })
 
@@ -3392,6 +3398,7 @@ test("tab groups reorder without color drift, collapse and auto-expand on naviga
   const sidebar = page.locator('[data-slot="vertical-tabs-sidebar"]')
   const localHeader = sidebar.locator(`[data-tab-group-header][data-group-key="server:${SERVER}"]`)
   const remoteHeader = sidebar.locator(`[data-tab-group-header][data-group-key="server:${REMOTE_SERVER}"]`)
+
   const remoteTab = sidebar.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(remoteOne.id, REMOTE_SERVER)}"])`)
 
   await expect(sidebar.locator("[data-tab-group]")).toHaveCount(2)
@@ -3530,7 +3537,7 @@ test("closing the current tab in server groups selects the next visible row and 
     tabs: [localOne.id, { session: remoteOne.id, server: REMOTE_SERVER }, localTwo.id],
     settings: {
       appearance: { tabLayout: "vertical", sidebarOpen: true },
-      general: { tabGroups: true, sidebarOrganize: "list" },
+      general: { tabGroups: true, sidebarOrganize: "tabs" },
     },
   })
 

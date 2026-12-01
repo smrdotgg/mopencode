@@ -6,8 +6,13 @@ import { expectPath, holdRoute, seed, sessionHref, type SeedInput } from "../uti
 import type { MockServerConfig } from "../utils/mock-server"
 import { fixture, installTimelineSettings, mockStressTimeline } from "../utils/session-fixture"
 import { mockWorkspace } from "../utils/workspace"
+import { historicalLayoutSettings } from "../utils/historical-layout"
 
 test.use({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" })
+
+test.beforeEach(async ({ page }) => {
+  await seed(page, { settings: historicalLayoutSettings })
+})
 
 type Reveal = { pending: number; clipped: string[]; bottomError: number; tables: number; codeBlocks: number }
 
@@ -53,6 +58,7 @@ for (const width of [1440, 390]) {
     }, expected[fixture.sourceID].answerID)
     await mockStressTimeline(page, { pageMessages: () => ({ items: messages[fixture.sourceID] }) })
     await installTimelineSettings(page)
+    await seed(page, { settings: historicalLayoutSettings })
 
     try {
       await page.goto(sessionHref(fixture.sourceID), { waitUntil: "domcontentloaded" })
@@ -76,6 +82,7 @@ for (const width of [1440, 390]) {
 test("paints cold and warm session tabs at the latest message", async ({ page }) => {
   await openTabs(page, { pageMessages: (id) => ({ items: fixture.messages[id] ?? [] }) })
   await installTimelineSettings(page)
+  await seed(page, { settings: historicalLayoutSettings })
   await page.goto(sessionHref(fixture.sourceID))
   await expectAtTail(page, fixture.expected.sourceMessageIDs.at(-1)!)
 
@@ -286,6 +293,7 @@ test("scrolls within a long answer without mounting unrelated history", async ({
 test("wraps the code blocks of a cached view when the setting is on", async ({ page }) => {
   await mockStressTimeline(page, { pageMessages: () => ({ items: messages[fixture.sourceID] }) })
   await installTimelineSettings(page)
+  await seed(page, { settings: historicalLayoutSettings })
   await page.addInitScript(() => {
     const settings = JSON.parse(localStorage.getItem("settings.v3")!)
     localStorage.setItem(
@@ -657,6 +665,7 @@ async function openTabs(page: Page, input: Partial<MockServerConfig>, extra: See
 async function openTimeline(page: Page, history: SessionMessageInfo[]) {
   await mockStressTimeline(page, { pageMessages: () => ({ items: history }) })
   await installTimelineSettings(page)
+  await seed(page, { settings: historicalLayoutSettings })
   await page.goto(sessionHref(fixture.sourceID))
   await expect(page.locator("[data-timeline-virtual-content]")).toHaveCSS("visibility", "visible")
 }
