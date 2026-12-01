@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
+import type { OpenCodeEvent } from "@opencode/client/promise"
 import { REMOTE_SERVER, SERVER, T0, project, provider, seed, session, sessionHref } from "../utils/app"
 import { installSseTransport } from "../utils/sse-transport"
 import { mockServers } from "../utils/mock-server"
@@ -11,6 +12,26 @@ test.use({ viewport: { width: 1440, height: 900 } })
 const sidebar = (page: Page) => page.locator('[data-component="t3-sidebar"]')
 
 const row = (page: Page, title: string) => sidebar(page).locator("[data-t3-row]").filter({ hasText: title })
+
+const shelf = (page: Page, name: "working" | "snoozed" | "settled") => sidebar(page).locator(`[data-shelf="${name}"]`)
+
+const shelfToggle = (page: Page, name: "working" | "snoozed" | "settled") => shelf(page, name).getByRole("button")
+
+const shelfBody = (page: Page, name: "working" | "snoozed" | "settled") =>
+  sidebar(page).locator(`[data-shelf-body="${name}"]`)
+
+async function box(locator: Locator) {
+  const value = await locator.boundingBox()
+
+  if (!value) throw new Error("Element is not measurable")
+
+  return value
+}
+
+const layoutStorage = {
+  tabs: [],
+  settings: { appearance: { tabLayout: "vertical" }, general: { sidebarOrganize: "sessions" } },
+}
 
 async function drag(page: Page, from: Locator, to: Locator) {
   const source = await from.boundingBox()
@@ -1290,4 +1311,257 @@ test("the project scope picker filters the rail to one project", async ({ page }
   await expect(row(page, "Beta scoped session")).toBeVisible()
   await expect(row(page, "Alpha scoped session")).toHaveCount(0)
   await expect(sidebar(page).locator('[data-action="t3-project-scope"]')).toContainText("Beta Project")
+})
+
+test("docks Snoozed, Working and Settled under a long Recents list", async ({ page }) => {
+  const sessions = Array.from({ length: 30 }, (_, index) => ({
+    id: `ses_t3_dock_${index}`,
+    title: `Dock session ${index}`,
+    time: { created: T0 + index * 10, updated: T0 + index * 10 },
+  }))
+
+  await mockWorkspace(page, {
+    name: "T3DockOrder",
+    sessions: [
+      ...sessions,
+      { id: "ses_t3_dock_work", title: "Dock working", time: { created: T0 + 1_000, updated: T0 + 1_000 } },
+      {
+        id: "ses_t3_dock_settled",
+        title: "Dock settled",
+        time: { created: T0 - 1_000, updated: T0 - 1_000, archived: T0 + 500 },
+      },
+    ],
+    sessionStatus: { ses_t3_dock_work: { type: "running" } },
+    seed: { ...layoutStorage },
+  })
+
+  await mount(page, "ses_t3_dock_0")
+
+  const dock = sidebar(page).locator("[data-t3-shelf-dock]")
+  const recents = sidebar(page).locator("[data-scrollable]").first()
+  const rows = sidebar(page).locator("[data-t3-row]")
+
+  // The shelves stay in their dock below Recents, never at the far end of the Recents scroll content.
+  await expect(dock).toBeVisible()
+  await expect(shelfToggle(page, "working")).toBeInViewport()
+  await expect(shelfToggle(page, "settled")).toBeInViewport()
+  await expect(rows.last()).not.toBeInViewport()
+  expect(await dock.evaluate((element) => !!element.closest("[data-scrollable]"))).toBe(false)
+
+  // Snoozing one row docks Snoozed above Working, and Working stays immediately above Settled.
+  await row(page, "Dock session 29").hover()
+  await row(page, "Dock session 29").getByRole("button", { name: "Snooze", exact: true }).click()
+  await page.getByRole("menuitem", { name: "In 1 hour" }).click()
+  await expect(shelf(page, "snoozed")).toHaveCount(1)
+  await expect(shelfToggle(page, "snoozed")).toContainText("1")
+
+  const recentsBox = await box(recents)
+  const dockBox = await box(dock)
+  const snoozedBox = await box(shelf(page, "snoozed"))
+  const workingBox = await box(shelf(page, "working"))
+  const settledBox = await box(shelf(page, "settled"))
+
+  expect(dockBox.y).toBeGreaterThanOrEqual(recentsBox.y + recentsBox.height - 1)
+  expect(snoozedBox.y).toBeLessThan(workingBox.y)
+  expect(workingBox.y + workingBox.height).toBeLessThanOrEqual(settledBox.y)
+  expect(settledBox.y - (workingBox.y + workingBox.height)).toBeLessThanOrEqual(4)
+
+  // Scrolling the long Recents list never moves the dock.
+  await recents.evaluate((element) => element.scrollTo({ top: element.scrollHeight }))
+  await expect(shelfToggle(page, "working")).toBeInViewport()
+  await expect(shelfToggle(page, "settled")).toBeInViewport()
+  expect((await box(shelf(page, "working"))).y).toBe(workingBox.y)
+})
+
+test("expands a bottom shelf upward, capped at half the rail with its own scroll", async ({ page }) => {
+  const working = Array.from({ length: 24 }, (_, index) => ({
+    id: `ses_t3_cap_work_${index}`,
+    title: `Capped working ${index}`,
+    time: { created: T0 + 100 + index, updated: T0 + 100 + index },
+  }))
+
+  await mockWorkspace(page, {
+    name: "T3DockCap",
+    sessions: [
+      ...Array.from({ length: 8 }, (_, index) => ({
+        id: `ses_t3_cap_active_${index}`,
+        title: `Capped active ${index}`,
+        time: { created: T0 + index, updated: T0 + index },
+      })),
+      ...working,
+      {
+        id: "ses_t3_cap_settled",
+        title: "Capped settled",
+        time: { created: T0 - 100, updated: T0 - 100, archived: T0 + 10 },
+      },
+    ],
+    sessionStatus: Object.fromEntries(working.map((item) => [item.id, { type: "running" }])),
+    seed: { ...layoutStorage },
+  })
+
+  await mount(page, "ses_t3_cap_active_7")
+
+  const rail = sidebar(page)
+  const dock = rail.locator("[data-t3-shelf-dock]")
+  const body = shelfBody(page, "working")
+  const firstWorkingRow = rail.locator('[data-t3-row][data-section="working"]').first()
+
+  await shelfToggle(page, "working").click()
+  await expect(shelfToggle(page, "working")).toHaveAttribute("aria-expanded", "true")
+  await expect(firstWorkingRow).toBeVisible()
+
+  // The list grows upward above its header, scrolls inside its own share, and leaves Recents on screen.
+  const headerBox = await box(shelf(page, "working"))
+  const firstRowBox = await box(firstWorkingRow)
+  expect(firstRowBox.y + firstRowBox.height).toBeLessThanOrEqual(headerBox.y)
+
+  const assertCapped = async () => {
+    await expect(shelfToggle(page, "working")).toBeInViewport()
+    await expect(shelfToggle(page, "settled")).toBeInViewport()
+    await expect(rail.locator('[data-t3-row][data-section="active"]').first()).toBeInViewport()
+
+    const railBox = await box(rail)
+    const dockBox = await box(dock)
+    const bodyState = await body.evaluate((element) => ({
+      scrollable: element.scrollHeight > element.clientHeight + 1,
+      height: element.clientHeight,
+    }))
+
+    expect(dockBox.height).toBeLessThanOrEqual(railBox.height / 2 + 1)
+    expect(bodyState.height).toBeGreaterThan(0)
+    expect(bodyState.scrollable).toBe(true)
+  }
+
+  await assertCapped()
+
+  // A short viewport keeps the same cap and internal scroll instead of covering Recents.
+  await page.setViewportSize({ width: 1440, height: 560 })
+  await assertCapped()
+
+  // With both shelves open, Working still sits immediately above Settled.
+  await shelfToggle(page, "settled").click()
+  await expect(shelfToggle(page, "settled")).toHaveAttribute("aria-expanded", "true")
+  await expect(rail.locator('[data-t3-row][data-section="settled"]').first()).toBeVisible()
+
+  const workingSectionBox = await box(rail.locator('[data-shelf-section="working"]'))
+  const settledSectionBox = await box(rail.locator('[data-shelf-section="settled"]'))
+  expect(workingSectionBox.y + workingSectionBox.height).toBeLessThanOrEqual(settledSectionBox.y + 2)
+  await assertCapped()
+
+  await shelfToggle(page, "working").click()
+  await expect(shelfToggle(page, "working")).toHaveAttribute("aria-expanded", "false")
+  expect((await box(rail.locator('[data-shelf-section="working"]'))).y).toBeLessThan(
+    (await box(rail.locator('[data-shelf-section="settled"]'))).y,
+  )
+})
+
+test("keeps the collapsed Working count accurate across navigation and transitions", async ({ page }) => {
+  const workspace = await mockWorkspace(page, {
+    name: "T3WorkingBadge",
+    sessions: [
+      ...Array.from({ length: 24 }, (_, index) => ({
+        id: `ses_t3_badge_${index}`,
+        title: `Badge session ${index}`,
+        time: { created: T0 + index, updated: T0 + index },
+      })),
+      { id: "ses_t3_badge_one", title: "Badge working one", time: { created: T0 + 100, updated: T0 + 100 } },
+      { id: "ses_t3_badge_two", title: "Badge working two", time: { created: T0 + 101, updated: T0 + 101 } },
+      { id: "ses_t3_badge_three", title: "Badge working three", time: { created: T0 + 102, updated: T0 + 102 } },
+    ],
+    sessionStatus: {
+      ses_t3_badge_one: { type: "running" },
+      ses_t3_badge_two: { type: "running" },
+      ses_t3_badge_three: { type: "running" },
+    },
+    seed: { ...layoutStorage },
+  })
+
+  await mount(page, "ses_t3_badge_0")
+
+  const toggle = shelfToggle(page, "working")
+
+  // The count is on screen while the shelf is collapsed, below a Recents list taller than the rail.
+  await expect(toggle).toHaveAttribute("aria-expanded", "false")
+  await expect(toggle).toBeInViewport()
+  await expect(toggle).toHaveText(/Working\s*3$/)
+
+  // Navigation does not change the count.
+  await toggle.click()
+  await row(page, "Badge working one").click()
+  await expect(page.getByRole("heading", { name: "Badge working one", level: 1 })).toBeVisible()
+  await expect(toggle).toHaveText(/Working\s*3$/)
+
+  // A run that ends leaves Working after its exit grace, and the count follows.
+  await workspace.push([
+    {
+      id: "evt_t3_badge_idle",
+      created: T0 + 500,
+      type: "session.execution.succeeded",
+      location: { directory: workspace.directory },
+      durable: { aggregateID: "ses_t3_badge_two", seq: 1, version: 1 },
+      data: { sessionID: "ses_t3_badge_two" },
+    } satisfies Extract<OpenCodeEvent, { type: "session.execution.succeeded" }>,
+  ])
+  await expect(toggle).toHaveText(/Working\s*2$/)
+
+  // Settling a working row drops it from the count at once, and un-settling returns it.
+  await row(page, "Badge working three").click({ modifiers: ["Control"] })
+  await expect(toggle).toHaveText(/Working\s*1$/)
+  await expect(toggle).toBeInViewport()
+
+  await shelfToggle(page, "settled").click()
+  await row(page, "Badge working three").click({ modifiers: ["Control"] })
+  await expect(toggle).toHaveText(/Working\s*2$/)
+})
+
+test("drags Recents top to bottom while Working is visible, and keeps the order after reload", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "T3RecentsOrder",
+    sessions: [
+      { id: "ses_t3_order_a", title: "Order alpha", time: { created: T0 + 10, updated: T0 + 10 } },
+      { id: "ses_t3_order_b", title: "Order beta", time: { created: T0 + 20, updated: T0 + 20 } },
+      { id: "ses_t3_order_c", title: "Order gamma", time: { created: T0 + 30, updated: T0 + 30 } },
+      { id: "ses_t3_order_d", title: "Order delta", time: { created: T0 + 40, updated: T0 + 40 } },
+      { id: "ses_t3_order_work", title: "Order working", time: { created: T0 + 50, updated: T0 + 50 } },
+    ],
+    sessionStatus: { ses_t3_order_work: { type: "running" } },
+    seed: { ...layoutStorage },
+  })
+
+  await mount(page, "ses_t3_order_a")
+
+  const rows = sidebar(page).locator('[data-t3-row][data-section="active"]')
+  const toggle = shelfToggle(page, "working")
+
+  // Working is on, and unarranged Recents keep the implied newest-first order.
+  await expect(toggle).toHaveText(/Working\s*1$/)
+  await expect(rows).toHaveText([/Order delta/, /Order gamma/, /Order beta/, /Order alpha/])
+
+  // The current top row moves to the bottom; the old recency-only Active ignored this while Working was on.
+  await drag(page, row(page, "Order delta"), row(page, "Order alpha"))
+  await expect(rows).toHaveText([/Order gamma/, /Order beta/, /Order alpha/, /Order delta/])
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const value = JSON.parse(localStorage.getItem("opencode.global.dat:sidebar.t3") ?? "{}")
+
+        return Object.keys(value.activeOrder ?? {}).filter((key) => key.endsWith("\u0000ses_t3_order_d")).length
+      }),
+    )
+    .toBe(1)
+
+  await page.reload()
+  await expect(sidebar(page)).toBeVisible()
+  await expect(toggle).toHaveText(/Working\s*1$/)
+  await expect(rows).toHaveText([/Order gamma/, /Order beta/, /Order alpha/, /Order delta/])
+
+  // A second drag keeps its position too, and the row menu still offers Move up/down with Working on.
+  await drag(page, row(page, "Order gamma"), row(page, "Order beta"))
+  await expect(rows).toHaveText([/Order beta/, /Order gamma/, /Order alpha/, /Order delta/])
+
+  await row(page, "Order beta").hover()
+  await row(page, "Order beta").getByRole("button", { name: "Session actions" }).click()
+  await expect(page.getByRole("menuitem", { name: "Move down", exact: true })).toBeVisible()
+  await page.getByRole("menuitem", { name: "Move down", exact: true }).click()
+  await expect(rows).toHaveText([/Order gamma/, /Order beta/, /Order alpha/, /Order delta/])
 })
