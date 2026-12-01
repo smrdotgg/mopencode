@@ -1137,6 +1137,9 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
   const dragging = () => dragSource() !== undefined
   let pendingDrag: { key: string; x: number; y: number } | undefined
   let suppressClick = false
+  // macOS turns a Ctrl-click into a context menu. The context handler toggles Settle where no click follows, and the
+  // click handler consumes the flag so a browser that emits both still toggles once, even when the row moved.
+  let ctrlContextToggled = false
   let sweepStart: { action: T3SweepAction; key: string; x: number; y: number } | undefined
   let sweepClickSuppressed = false
   const [sweep, setSweep] = createStore<{ action?: T3SweepAction; keys: string[] }>({ keys: [] })
@@ -1557,6 +1560,17 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
 
     const section = () => (row()?.input.archived ? "settled" : input.section)
 
+    // Ctrl-click is the row-level Settle toggle: archive an open row, or return a settled row to Active through the
+    // same optimistic archive path as the menu and the row action.
+    const toggleSettle = () => {
+      const value = entry()
+
+      if (!value) return
+
+      if (row()?.input.archived) unsettle(value)
+      else settle(value)
+    }
+
     const isPinned = () => {
       const value = entry()
 
@@ -1873,6 +1887,11 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
 
               if (event.target instanceof Element && event.target.closest("button, a, input, [contenteditable]")) return
 
+              ctrlContextToggled = false
+
+              // Ctrl is the Settle toggle, so it must not start a range sweep, drag or selection.
+              if (event.ctrlKey) return
+
               if (event.shiftKey) {
                 event.preventDefault()
                 setSelection({ keys: selection.keys, anchor: keyForSelection(), sweeping: true })
@@ -1880,6 +1899,9 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
 
                 return
               }
+
+              // Cmd and Alt are the additive-selection modifiers now that Ctrl settles.
+              if (event.metaKey || event.altKey) return
 
               suppressClick = false
               pendingDrag = { key: current().input.key, x: event.clientX, y: event.clientY }
@@ -1897,6 +1919,16 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
             onPointerLeave={() => {
               dismissPreview()
             }}
+            onContextMenu={(event) => {
+              if (!event.ctrlKey) return
+
+              // macOS reports Ctrl-click as a secondary click. Toggle Settle here instead of opening the row menu, and
+              // leave the real (non-Ctrl) secondary click to the menu.
+              event.preventDefault()
+              event.stopPropagation()
+              ctrlContextToggled = true
+              toggleSettle()
+            }}
             onClick={(event) => {
               if (sweepClickSuppressed) {
                 sweepClickSuppressed = false
@@ -1912,7 +1944,25 @@ export function T3Sidebar(props: { currentTab: Tab | undefined; onNewSession: ()
                 return
               }
 
-              if (event.metaKey || event.ctrlKey) {
+              // A Ctrl-click on macOS can arrive as a context menu followed by a click that has no Ctrl modifier. The
+              // context handler already toggled Settle, so swallow the trailing click instead of navigating.
+              if (ctrlContextToggled) {
+                ctrlContextToggled = false
+                event.preventDefault()
+                event.stopPropagation()
+
+                return
+              }
+
+              if (event.ctrlKey) {
+                event.preventDefault()
+                event.stopPropagation()
+                toggleSettle()
+
+                return
+              }
+
+              if (event.metaKey || event.altKey) {
                 event.preventDefault()
                 toggleSelected(current().input.key)
 

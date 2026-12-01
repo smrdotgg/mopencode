@@ -62,7 +62,7 @@ export function t3ModelLabel(model: { id: string; providerID: string } | undefin
 export type T3Selection = { keys: string[]; anchor?: string }
 
 /**
- * T3 starts a multi-selection from the open row, so Ctrl-clicking another row
+ * T3 starts a multi-selection from the open row, so Cmd/Alt-clicking another row
  * selects both. Removing the clicked row keeps the range anchor.
  */
 export function toggleT3Selection(input: {
