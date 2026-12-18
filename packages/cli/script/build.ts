@@ -26,9 +26,13 @@ const outdir = path.resolve(
 if (outdir === dir) throw new Error("--outdir must not be the package directory")
 process.chdir(dir)
 
+// Bun's ahead-of-time compiler (bun compile) can only build for the host.
+const aot = process.argv.includes("--aot")
+if (aot && !Bun.semver.satisfies(Bun.version, ">=1.5.0")) throw new Error("--aot requires Bun 1.5 or newer")
+
 await rm(outdir, { recursive: true, force: true })
 
-const singleFlag = process.argv.includes("--single")
+const singleFlag = aot || process.argv.includes("--single")
 const baselineFlag = process.argv.includes("--baseline")
 const requestedTarget = process.env.OPENCODE_TARGET
 const skipInstall = process.argv.includes("--skip-install")
@@ -219,10 +223,12 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
     external: ["node-gyp"],
     format: "esm",
     minify: true,
-    bytecode: true,
+    bytecode: !aot,
     sourcemap: Script.channel === "dev" || Script.channel === "local" ? "inline" : "none",
-    splitting: true,
+    splitting: !aot,
     compile: {
+      // Plugins can be installed after the executable is built.
+      ...(aot ? { aot: true, aotAllowCodeFromDisk: true } : {}),
       autoloadBunfig: false,
       autoloadDotenv: false,
       autoloadTsconfig: true,
