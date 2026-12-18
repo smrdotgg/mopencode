@@ -255,6 +255,7 @@ export type NodeBuildInput = {
   readonly channel: string
   readonly highlights?: string
   readonly modelsSnapshot?: string
+  readonly scriptc?: boolean
   readonly assetHash: string
   readonly target: NodeTarget
 }
@@ -263,6 +264,22 @@ export function mainConfig(input: NodeBuildInput): UserConfig {
   return defineConfig({
     root: dir,
     plugins: [
+      input.scriptc && {
+        name: "opencode:scriptc",
+        enforce: "pre",
+        load(id) {
+          if (id === path.resolve(dir, "../server/src/middleware/etag-headers.ts"))
+            return 'export const { isCacheable, isJsonContentType, matchesIfNoneMatch, mergeVary } = require("./index.cjs").native'
+          if (id === path.resolve(dir, "../tui/src/util/string-width.ts"))
+            return `import { stringWidth } from "./string-width.node.ts"
+const { asciiWidth } = require("./index.cjs").native
+export function measure(text) {
+  const width = asciiWidth(text)
+  return width < 0 ? stringWidth(text) : width
+}
+export { measure as stringWidth }`
+        },
+      },
       appAssetsPlugin(),
       rawTextPlugin(input.modelsSnapshot),
       runtimeRequirePlugin(),
@@ -279,7 +296,7 @@ export function mainConfig(input: NodeBuildInput): UserConfig {
     esbuild: { jsx: "automatic" },
     define: {
       OPENCODE_VERSION: JSON.stringify(input.version),
-      OPENCODE_CLI_NAME: JSON.stringify("opencode2-node"),
+      OPENCODE_CLI_NAME: JSON.stringify(input.scriptc ? "opencode-scriptc" : "opencode2-node"),
       OPENCODE_CHANNEL: JSON.stringify(input.channel),
       OPENCODE_ARTIFACT: JSON.stringify("cli-node"),
       ...(input.highlights ? { OPENCODE_RELEASE_HIGHLIGHTS: JSON.stringify(input.highlights) } : {}),

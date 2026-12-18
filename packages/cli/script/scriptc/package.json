@@ -1,0 +1,12 @@
+{
+  "name": "opencode-scriptc-build",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@koromix/koffi-linux-x64": "3.5.1",
+    "@scriptc/libnode-linux-x64-gnu": "0.6.0",
+    "@scriptc/node": "0.6.0",
+    "@types/node": "24.12.0",
+    "scriptc": "0.6.0"
+  }
+}

@@ -27,7 +27,8 @@ if (outdir === dir) throw new Error("--outdir must not be the package directory"
 if (outdir === path.join(dir, "dist-node")) {
   throw new Error("--outdir must not be dist-node because it contains temporary files")
 }
-const bundleOnly = process.argv.includes("--bundle-only")
+const scriptc = process.argv.includes("--scriptc")
+const bundleOnly = scriptc || process.argv.includes("--bundle-only")
 const single = process.argv.includes("--single")
 const skipInstall = process.argv.includes("--skip-install")
 const skipWebUi = process.argv.includes("--skip-web-ui")
@@ -68,7 +69,7 @@ const modelsSnapshot = compiledModelsSnapshotModule(await bundledModelsSnapshot(
 const appArchive = archivePath ? await Bun.file(archivePath).bytes() : await buildAppArchive(Script.channel, Script.version, { skipBuild: skipWebUi })
 if (!bundleOnly) await rm(outdir, { recursive: true, force: true })
 const builder =
-  !bundleOnly || targets.some((target) => target.platform === process.platform && target.arch === process.arch)
+  !scriptc && (!bundleOnly || targets.some((target) => target.platform === process.platform && target.arch === process.arch))
     ? await resolveHostNode()
     : undefined
 
@@ -102,6 +103,7 @@ for (const target of targets) {
     channel: Script.channel,
     highlights,
     modelsSnapshot,
+    scriptc,
     assetHash,
     target,
   }
@@ -112,7 +114,7 @@ for (const target of targets) {
   if (bundleOnly) await verifyArtifact("dist-node/opencode.mjs")
 
   const host = target.platform === process.platform && target.arch === process.arch
-  if (host) {
+  if (host && !scriptc) {
     if (!builder) throw new Error("Node SEA builder is unavailable")
     run(builder, [...nodeExecArgv, "dist-node/opencode.mjs", "--version"])
     run(builder, [...nodeExecArgv, "dist-node/opencode.mjs", "--help"])
